@@ -1,0 +1,101 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-canvas: #f8f7f4;
+  --color-surface: #ffffff;
+  --color-line: #e6e2da;
+  --color-ink: #181818;
+  --color-muted: #6b6b6b;
+  --color-accent: #14453d;
+  --color-accent-hover: #0e332d;
+  --color-terracotta: #c45c3e;
+  --color-terracotta-text: #b14d31;
+  --font-sans: var(--font-plus-jakarta-sans), "Plus Jakarta Sans", system-ui, sans-serif;
+}
+
+:root {
+  color-scheme: light;
+  --bg-canvas: #f8f7f4;
+  --bg-surface: #ffffff;
+  --border-subtle: #e6e2da;
+  --ink-primary: #181818;
+  --ink-secondary: #6b6b6b;
+  --accent-forest: #14453d;
+  --accent-terracotta: #c45c3e;
+  --accent-terracotta-text: #b14d31;
+}
+
+html {
+  scroll-behavior: smooth;
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+}
+
+body {
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-plus-jakarta-sans), "Plus Jakarta Sans", system-ui, sans-serif;
+  overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
+}
+
+@layer base {
+  a[href],
+  button:not(:disabled),
+  summary,
+  select:not(:disabled),
+  label[for],
+  input[type="checkbox"]:not(:disabled),
+  input[type="radio"]:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="tab"]:not([aria-disabled="true"]),
+  [role="switch"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  select:disabled,
+  input:disabled,
+  [aria-disabled="true"] {
+    cursor: not-allowed;
+  }
+
+  :focus-visible {
+    outline: 2px solid #14453d;
+    outline-offset: 2px;
+  }
+}
+
+/* Numeric alignment for Rupiah estimates and multi-timezone clocks */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Ken Burns zoom for active hero slide, stopped under reduced motion */
+@keyframes hero-ken-burns {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(1.06);
+  }
+}
+
+.hero-slide-active-image {
+  animation: hero-ken-burns 6.5s ease-out forwards;
+}
+
+.hero-slide-paused {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .hero-slide-active-image {
+    animation: none;
+    transform: scale(1);
+  }
+}

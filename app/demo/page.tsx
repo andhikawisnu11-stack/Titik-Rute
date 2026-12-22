@@ -1,0 +1,28 @@
+import { DemoWorkspaceClient } from "@/components/workspace/DemoWorkspaceClient";
+
+interface DemoPageProps {
+  searchParams: Promise<{
+    to?: string;
+    days?: string;
+    pax?: string;
+    stay?: string;
+    template?: string;
+    date?: string;
+  }>;
+}
+
+export default async function DemoPage({ searchParams }: DemoPageProps) {
+  const params = await searchParams;
+  return (
+    <DemoWorkspaceClient
+      initialQuery={{
+        templateSlug: params.template,
+        to: params.to,
+        days: params.days,
+        pax: params.pax,
+        stay: params.stay,
+        date: params.date,
+      }}
+    />
+  );
+}
