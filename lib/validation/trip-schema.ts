@@ -42,9 +42,32 @@ export const checklistCategorySchema = z.enum([
   "obat",
 ]);
 
+export const tripOriginSchema = z.object({
+  code: z.string().trim().min(1).max(60),
+  name: z.string().trim().min(1).max(100),
+  province: z.string().max(100),
+  island_group: z.enum([
+    "sumatera",
+    "jawa",
+    "bali",
+    "nusa_tenggara",
+    "kalimantan",
+    "sulawesi",
+    "maluku",
+    "papua",
+  ]),
+  lat: z.number(),
+  lng: z.number(),
+  timezone: ianaTzSchema,
+  fuel_region_key: fuelRegionSchema,
+  nearest_airport_iata: z.string().max(8).nullable(),
+  nearest_station_name: z.string().max(80).nullable(),
+});
+
 export const demoDraftImportSchema = z.object({
   title: z.string().trim().min(1).max(120),
   destination: z.string().trim().min(1).max(120),
+  origin: tripOriginSchema.nullable().optional(),
   templateSlug: z.string().max(80).optional(),
   daysCount: z.number().int().min(1).max(30),
   startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),

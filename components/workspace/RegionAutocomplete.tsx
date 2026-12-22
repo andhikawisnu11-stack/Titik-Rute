@@ -48,12 +48,7 @@ export function RegionAutocomplete({
 
   useEffect(() => {
     const trimmed = query.trim();
-    if (trimmed.length < minChars) {
-      setResults([]);
-      setErrorMsg(null);
-      setLoading(false);
-      return;
-    }
+    if (trimmed.length < minChars) return;
 
     const timer = window.setTimeout(async () => {
       setLoading(true);
@@ -143,7 +138,15 @@ export function RegionAutocomplete({
         aria-controls={listboxId}
         aria-autocomplete="list"
         value={query}
-        onChange={(event) => setQuery(event.target.value)}
+        onChange={(event) => {
+          const val = event.target.value;
+          setQuery(val);
+          if (val.trim().length < minChars) {
+            setResults([]);
+            setErrorMsg(null);
+            setLoading(false);
+          }
+        }}
         onFocus={() => {
           if (results.length > 0) setOpen(true);
         }}

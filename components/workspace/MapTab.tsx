@@ -27,13 +27,36 @@ const DAY_PIN_COLORS = ["#14453D", "#B14D31", "#181818", "#2B5B64", "#6B4E3D"];
 
 export function MapTab({ trip }: MapTabProps) {
   const geoItems = useMemo(() => {
-    return trip.items
+    const destPoints = trip.items
       .filter(
         (item): item is GeoTripItem =>
           typeof item.lat === "number" && typeof item.lng === "number"
       )
       .sort((a, b) => a.dayNumber - b.dayNumber || a.sortOrder - b.sortOrder);
-  }, [trip.items]);
+
+    if (
+      trip.origin &&
+      (trip.origin.lat !== 0 || trip.origin.lng !== 0) &&
+      destPoints.length > 0
+    ) {
+      const originPoint: GeoTripItem = {
+        id: "origin-hub-pin",
+        dayNumber: 1,
+        sortOrder: -1,
+        title: `Berangkat dari ${trip.origin.name}`,
+        category: "transport",
+        startUtcIso: destPoints[0].startUtcIso,
+        endUtcIso: destPoints[0].startUtcIso,
+        timezone: trip.origin.timezone,
+        locationLabel: `${trip.origin.name}, ${trip.origin.province}`,
+        lat: trip.origin.lat,
+        lng: trip.origin.lng,
+      };
+      return [originPoint, ...destPoints];
+    }
+
+    return destPoints;
+  }, [trip.items, trip.origin]);
 
   const [selectedId, setSelectedId] = useState<string | null>(
     geoItems[0]?.id ?? null

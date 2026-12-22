@@ -65,10 +65,37 @@ const checklistSchema = z.object({
   done: z.boolean(),
 });
 
+const tripOriginSchema = z.object({
+  code: z.string(),
+  name: z.string(),
+  province: z.string(),
+  island_group: z.enum([
+    "sumatera",
+    "jawa",
+    "bali",
+    "nusa_tenggara",
+    "kalimantan",
+    "sulawesi",
+    "maluku",
+    "papua",
+  ]),
+  lat: z.number(),
+  lng: z.number(),
+  timezone: ianaTzSchema,
+  fuel_region_key: z.enum([
+    "jawa_bali_nusa",
+    "sumatera_kalimantan_sulawesi",
+    "maluku_papua",
+  ]),
+  nearest_airport_iata: z.string().nullable(),
+  nearest_station_name: z.string().nullable(),
+});
+
 const tripDraftSchema = z.object({
   id: z.string(),
   title: z.string(),
   destination: z.string(),
+  origin: tripOriginSchema.nullable().optional(),
   templateSlug: z.string().optional(),
   daysCount: z.number().int().min(1).max(30),
   startDate: z.string(),
@@ -157,7 +184,8 @@ export class ServerTripAdapter implements TripStorageAdapter {
     return null;
   }
 
-  save(_draft: TripDraft): void {
+  save(draft: TripDraft): void {
+    void draft;
     // Wired to Server Actions in Phase 3.
   }
 

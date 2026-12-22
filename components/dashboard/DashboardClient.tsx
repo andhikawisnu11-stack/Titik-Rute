@@ -4,9 +4,11 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { createCloudTripAction } from "@/app/actions/trip-actions";
+import { loadSavedOrigin } from "@/lib/storage/origin-preference";
 import { LocalTripAdapter } from "@/lib/storage/trip-adapter";
-import type { TripDraft } from "@/lib/types/trip";
+import type { TripDraft, TripOrigin } from "@/lib/types/trip";
 import { CloseGlyph, PlayGlyph, PlusGlyph } from "../Icons";
+import { OriginSelector } from "../OriginSelector";
 
 interface DashboardTrip {
   id: string;
@@ -57,14 +59,20 @@ export function DashboardClient({
 }: DashboardClientProps) {
   const router = useRouter();
   const [demoDraft, setDemoDraft] = useState<TripDraft | null>(null);
+  const [origin, setOrigin] = useState<TripOrigin | null>(null);
   const [importing, setImporting] = useState(false);
   const [creatingSlug, setCreatingSlug] = useState<string | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    const draft = new LocalTripAdapter().load();
-    if (draft) setDemoDraft(draft);
+    const frame = window.requestAnimationFrame(() => {
+      const draft = new LocalTripAdapter().load();
+      if (draft) setDemoDraft(draft);
+      const savedOrigin = loadSavedOrigin();
+      if (savedOrigin) setOrigin(savedOrigin);
+    });
+    return () => window.cancelAnimationFrame(frame);
   }, []);
 
   useEffect(() => {
@@ -114,7 +122,11 @@ export function DashboardClient({
     setCreatingSlug(templateSlug ?? "new");
     setErrorMsg(null);
     try {
-      const res = await createCloudTripAction({ templateSlug, destination });
+      const res = await createCloudTripAction({
+        templateSlug,
+        destination,
+        origin,
+      });
       router.push(`/trip/${res.tripId}`);
     } catch (err) {
       setErrorMsg(
@@ -257,12 +269,24 @@ export function DashboardClient({
 
       {/* Route templates duplication */}
       <section aria-labelledby="heading-dup-templates">
-        <h2
-          id="heading-dup-templates"
-          className="text-[19px] font-bold text-[#181818]"
-        >
-          Duplikat rute siap pakai
-        </h2>
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          <h2
+            id="heading-dup-templates"
+            className="text-[19px] font-bold text-[#181818]"
+          >
+            Duplikat rute siap pakai
+          </h2>
+          <div className="w-full sm:w-[270px]">
+            <OriginSelector
+              id="dashboard-origin"
+              label="Kota asal trip baru"
+              value={origin}
+              onChange={setOrigin}
+              mode="db"
+              placeholder="Pilih kota asal..."
+            />
+          </div>
+        </div>
         <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {templates.map((tpl) => (
             <div

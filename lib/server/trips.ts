@@ -70,6 +70,40 @@ export async function importDemoDraftInTransaction(
 
   const tripId = tripRes.rows[0].id;
 
+  // Store dynamic origin columns when db/migrations/20261222_add_trip_origin.sql has been applied.
+  if (draft.origin) {
+    const colCheck = await client.query<{ exists: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'trips' AND column_name = 'origin_kab_code'
+       ) AS exists`
+    );
+    if (colCheck.rows[0]?.exists) {
+      const o = draft.origin;
+      await client.query(
+        `UPDATE trips
+            SET origin_kab_code = $2, origin_name = $3, origin_province = $4,
+                origin_timezone = $5, origin_lat = $6, origin_lng = $7,
+                origin_island_group = $8, origin_fuel_region_key = $9,
+                origin_airport_iata = $10, origin_station_name = $11
+          WHERE id = $1`,
+        [
+          tripId,
+          o.code,
+          o.name,
+          o.province,
+          o.timezone,
+          o.lat,
+          o.lng,
+          o.island_group,
+          o.fuel_region_key,
+          o.nearest_airport_iata,
+          o.nearest_station_name,
+        ]
+      );
+    }
+  }
+
   // Map local member IDs (e.g. m-1) to newly inserted DB UUIDs.
   const memberIdMap = new Map<string, string>();
   const cappedMembers = draft.members.slice(0, maxMembers);
@@ -373,6 +407,21 @@ export async function fetchFullTripDraft(tripId: string): Promise<{
       id: String(t.id),
       title: String(t.title),
       destination: String(t.destination),
+      origin:
+        t.origin_kab_code && t.origin_name
+          ? {
+              code: String(t.origin_kab_code),
+              name: String(t.origin_name),
+              province: String(t.origin_province ?? "Indonesia"),
+              island_group: (t.origin_island_group as NonNullable<TripDraft["origin"]>["island_group"]) || "jawa",
+              lat: t.origin_lat === null || t.origin_lat === undefined ? 0 : Number(t.origin_lat),
+              lng: t.origin_lng === null || t.origin_lng === undefined ? 0 : Number(t.origin_lng),
+              timezone: (t.origin_timezone as IanaTimezone) || "Asia/Jakarta",
+              fuel_region_key: (t.origin_fuel_region_key as TripDraft["fuelRegion"]) || "jawa_bali_nusa",
+              nearest_airport_iata: t.origin_airport_iata ? String(t.origin_airport_iata) : null,
+              nearest_station_name: t.origin_station_name ? String(t.origin_station_name) : null,
+            }
+          : null,
       templateSlug: t.template_slug ? String(t.template_slug) : undefined,
       daysCount: Number(t.days_count),
       startDate,

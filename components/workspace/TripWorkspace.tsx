@@ -3,13 +3,16 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { createDraftFromParams } from "@/lib/data/demo-seed";
+import { loadSavedOrigin } from "@/lib/storage/origin-preference";
 import { getShortTimezone } from "@/lib/timezone";
 import type {
   TripDraft,
   TripItem,
   TripMember,
+  TripOrigin,
   TripStorageAdapter,
 } from "@/lib/types/trip";
+import { OriginSelector } from "../OriginSelector";
 import {
   BrandRouteIcon,
   ChecklistGlyph,
@@ -30,6 +33,9 @@ export type WorkspaceTab = "itinerary" | "budget" | "map" | "checklist";
 export interface DemoQuerySeed {
   templateSlug?: string;
   to?: string;
+  from?: string;
+  fromName?: string;
+  fromTz?: string;
   days?: string;
   pax?: string;
   stay?: string;
@@ -60,26 +66,40 @@ export function TripWorkspace({ adapter, initialQuery }: TripWorkspaceProps) {
   );
 
   useEffect(() => {
-    const existing = adapter.load();
+    const frame = window.requestAnimationFrame(() => {
+      const savedOrigin = loadSavedOrigin();
+      const existing = adapter.load();
 
-    if (hasExplicitQuery) {
-      const fromQuery = createDraftFromParams(initialQuery ?? {});
-      if (existing && existing.destination !== fromQuery.destination) {
-        setPreviousDraft(existing);
+      if (hasExplicitQuery) {
+        const fromQuery = createDraftFromParams({
+          ...(initialQuery ?? {}),
+          origin:
+            initialQuery?.from || initialQuery?.fromName
+              ? undefined
+              : savedOrigin,
+        });
+        if (existing && existing.destination !== fromQuery.destination) {
+          setPreviousDraft(existing);
+        }
+        setTrip(fromQuery);
+        adapter.save(fromQuery);
+        return;
       }
-      setTrip(fromQuery);
-      adapter.save(fromQuery);
-      return;
-    }
 
-    if (existing) {
-      setTrip(existing);
-      return;
-    }
+      if (existing) {
+        setTrip(existing.origin ? existing : { ...existing, origin: savedOrigin });
+        return;
+      }
 
-    const fallback = createDraftFromParams({ templateSlug: "labuan-bajo-4h3m" });
-    setTrip(fallback);
-    adapter.save(fallback);
+      const fallback = createDraftFromParams({
+        templateSlug: "labuan-bajo-4h3m",
+        origin: savedOrigin,
+      });
+      setTrip(fallback);
+      adapter.save(fallback);
+    });
+
+    return () => window.cancelAnimationFrame(frame);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -102,6 +122,39 @@ export function TripWorkspace({ adapter, initialQuery }: TripWorkspaceProps) {
 
   const handleUpdateDaysCount = (daysCount: number) => {
     updateTrip((prev) => ({ ...prev, daysCount }));
+  };
+
+  const handleOriginChange = (nextOrigin: TripOrigin | null) => {
+    updateTrip((prev) => {
+      const items = prev.items.map((item, idx) => {
+        if (idx === 0 && item.category === "transport" && item.transport) {
+          return {
+            ...item,
+            title: nextOrigin
+              ? `Perjalanan ${nextOrigin.name} ke ${prev.destination}`
+              : `Perjalanan menuju ${prev.destination}`,
+            transport: {
+              ...item.transport,
+              originLabel: nextOrigin
+                ? `${nextOrigin.name}${nextOrigin.nearest_airport_iata ? ` (${nextOrigin.nearest_airport_iata})` : ""}`
+                : "Pilih kota asal",
+              originTimezone: nextOrigin?.timezone ?? item.transport.originTimezone,
+              originLat:
+                nextOrigin && nextOrigin.lat !== 0 ? nextOrigin.lat : undefined,
+              originLng:
+                nextOrigin && nextOrigin.lng !== 0 ? nextOrigin.lng : undefined,
+            },
+          };
+        }
+        return item;
+      });
+      return {
+        ...prev,
+        origin: nextOrigin,
+        fuelRegion: nextOrigin?.fuel_region_key ?? prev.fuelRegion,
+        items,
+      };
+    });
   };
 
   const handleOpenAddMember = () => {
@@ -263,28 +316,41 @@ export function TripWorkspace({ adapter, initialQuery }: TripWorkspaceProps) {
         )}
 
         {/* Trip title & member bar */}
-        <section className="rounded-2xl bg-[#FFFFFF] border border-[#E6E2DA] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex-1 min-w-0">
-            <label htmlFor="workspace-trip-title" className="sr-only">
-              Nama perjalanan
-            </label>
-            <input
-              id="workspace-trip-title"
-              type="text"
-              value={trip.title}
-              onChange={(event) =>
-                updateTrip((prev) => ({ ...prev, title: event.target.value }))
-              }
-              className="w-full bg-transparent text-[22px] sm:text-[26px] font-extrabold tracking-[-0.025em] text-[#181818] rounded px-1 -ml-1"
-            />
-            <p className="mt-1 text-[13px] text-[#6B6B6B]">
-              {adapter.capabilities.mode === "local"
-                ? `Mode coba lokal (maks. ${adapter.capabilities.maxMembers} anggota · tersimpan di browser ini).`
-                : "Tersimpan di cloud."}
-            </p>
+        <section className="rounded-2xl bg-[#FFFFFF] border border-[#E6E2DA] p-5 space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex-1 min-w-0">
+              <label htmlFor="workspace-trip-title" className="sr-only">
+                Nama perjalanan
+              </label>
+              <input
+                id="workspace-trip-title"
+                type="text"
+                value={trip.title}
+                onChange={(event) =>
+                  updateTrip((prev) => ({ ...prev, title: event.target.value }))
+                }
+                className="w-full bg-transparent text-[22px] sm:text-[26px] font-extrabold tracking-[-0.025em] text-[#181818] rounded px-1 -ml-1"
+              />
+              <p className="mt-1 text-[13px] text-[#6B6B6B]">
+                {adapter.capabilities.mode === "local"
+                  ? `Mode coba lokal (maks. ${adapter.capabilities.maxMembers} anggota · tersimpan di browser ini).`
+                  : "Tersimpan di cloud."}
+              </p>
+            </div>
+
+            <div className="w-full lg:w-[270px] shrink-0">
+              <OriginSelector
+                id="workspace-origin"
+                label="Berangkat dari"
+                value={trip.origin ?? null}
+                onChange={handleOriginChange}
+                mode="local"
+                placeholder="Pilih kota asal..."
+              />
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="pt-3 border-t border-[#E6E2DA] flex flex-wrap items-center gap-2">
             {trip.members.map((member) => (
               <span
                 key={member.id}

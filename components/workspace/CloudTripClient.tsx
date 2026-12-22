@@ -16,8 +16,10 @@ import {
 import type {
   TripDraft,
   TripItem,
+  TripOrigin,
   TripStorageCapabilities,
 } from "@/lib/types/trip";
+import { OriginSelector } from "../OriginSelector";
 import { getShortTimezone } from "@/lib/timezone";
 import {
   BrandRouteIcon,
@@ -213,7 +215,9 @@ export function CloudTripClient({
         nextTrip.season !== prevTrip.season ||
         nextTrip.costTier !== prevTrip.costTier ||
         nextTrip.fuelRegion !== prevTrip.fuelRegion ||
-        nextTrip.title !== prevTrip.title
+        nextTrip.title !== prevTrip.title ||
+        nextTrip.origin?.code !== prevTrip.origin?.code ||
+        nextTrip.origin?.name !== prevTrip.origin?.name
       ) {
         await updateTripMetaAction({
           tripId: trip.id,
@@ -222,6 +226,7 @@ export function CloudTripClient({
           season: nextTrip.season,
           costTier: nextTrip.costTier,
           fuelRegion: nextTrip.fuelRegion,
+          origin: nextTrip.origin,
         });
       }
 
@@ -354,17 +359,35 @@ export function CloudTripClient({
           </div>
         )}
 
-        <section className="rounded-2xl bg-[#FFFFFF] border border-[#E6E2DA] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div>
-            <h1 className="text-[24px] sm:text-[28px] font-extrabold tracking-[-0.025em]">
-              {trip.title}
-            </h1>
-            <p className="mt-1 text-[13px] text-[#6B6B6B] tabular-nums">
-              Paket {tier.replace("_", " ")} · {trip.members.length}/{maxMembers} anggota
-            </p>
+        <section className="rounded-2xl bg-[#FFFFFF] border border-[#E6E2DA] p-5 space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div>
+              <h1 className="text-[24px] sm:text-[28px] font-extrabold tracking-[-0.025em]">
+                {trip.title}
+              </h1>
+              <p className="mt-1 text-[13px] text-[#6B6B6B] tabular-nums">
+                Paket {tier.replace("_", " ")} · {trip.members.length}/{maxMembers} anggota
+              </p>
+            </div>
+            <div className="w-full lg:w-[270px] shrink-0">
+              <OriginSelector
+                id="cloud-origin"
+                label="Berangkat dari"
+                value={trip.origin ?? null}
+                onChange={(nextOrigin: TripOrigin | null) =>
+                  void handleUpdateTrip((prev) => ({
+                    ...prev,
+                    origin: nextOrigin,
+                    fuelRegion: nextOrigin?.fuel_region_key ?? prev.fuelRegion,
+                  }))
+                }
+                mode="db"
+                placeholder="Pilih kota asal..."
+              />
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="pt-3 border-t border-[#E6E2DA] flex flex-wrap items-center gap-2">
             {trip.members.map((member) => (
               <span
                 key={member.id}

@@ -1,11 +1,16 @@
+import {
+  ORIGIN_HUBS,
+  findOriginHubByCodeOrName,
+  resolveDestinationHub,
+} from "./data/origin-hubs";
 import type {
   CostTierKey,
   FuelRegionKey,
   FuelTypeKey,
-  IanaTimezone,
   SeasonType,
   StayStyle,
   TransportMode,
+  TripOrigin,
 } from "./types/trip";
 
 export interface IndonesiaHub {
@@ -14,25 +19,19 @@ export interface IndonesiaHub {
   city: string;
   lat: number;
   lng: number;
-  timezone: IanaTimezone;
+  timezone: TripOrigin["timezone"];
 }
 
-export const INDONESIA_HUBS: IndonesiaHub[] = [
-  { code: "CGK", label: "Jakarta (CGK / Gambir)", city: "Jakarta", lat: -6.1256, lng: 106.6559, timezone: "Asia/Jakarta" },
-  { code: "BDO", label: "Bandung (Stasiun Bandung)", city: "Bandung", lat: -6.9126, lng: 107.6024, timezone: "Asia/Jakarta" },
-  { code: "SRG", label: "Semarang (SRG / Tawang)", city: "Semarang", lat: -6.9714, lng: 110.3741, timezone: "Asia/Jakarta" },
-  { code: "YIA", label: "Yogyakarta (YIA / Tugu)", city: "Yogyakarta", lat: -7.7892, lng: 110.3635, timezone: "Asia/Jakarta" },
-  { code: "SLO", label: "Solo (Solo Balapan)", city: "Solo", lat: -7.5567, lng: 110.8213, timezone: "Asia/Jakarta" },
-  { code: "SUB", label: "Surabaya (SUB / Gubeng)", city: "Surabaya", lat: -7.3798, lng: 112.7869, timezone: "Asia/Jakarta" },
-  { code: "MLG", label: "Malang / Bromo", city: "Malang", lat: -7.9425, lng: 112.953, timezone: "Asia/Jakarta" },
-  { code: "DPS", label: "Bali (Ngurah Rai / Sanur)", city: "Denpasar", lat: -8.7482, lng: 115.1672, timezone: "Asia/Makassar" },
-  { code: "LBJ", label: "Labuan Bajo (Komodo)", city: "Labuan Bajo", lat: -8.4867, lng: 119.8891, timezone: "Asia/Makassar" },
-  { code: "UPG", label: "Makassar (Sultan Hasanuddin)", city: "Makassar", lat: -5.0616, lng: 119.554, timezone: "Asia/Makassar" },
-  { code: "SOQ", label: "Sorong / Waisai", city: "Sorong", lat: -0.8919, lng: 131.2899, timezone: "Asia/Jayapura" },
-  { code: "KNO", label: "Medan (Kualanamu)", city: "Medan", lat: 3.6422, lng: 98.8854, timezone: "Asia/Jakarta" },
-];
+// Re-exported for compatibility with existing imports; built from all 50 Indonesian hubs.
+export const INDONESIA_HUBS: IndonesiaHub[] = ORIGIN_HUBS.map((h) => ({
+  code: h.code,
+  label: `${h.name}${h.nearest_airport_iata ? ` (${h.nearest_airport_iata})` : ""}`,
+  city: h.name,
+  lat: h.lat,
+  lng: h.lng,
+  timezone: h.timezone,
+}));
 
-// Reference prices aligned with initial seed.sql assumptions (editable by admin in later phases).
 export const REGIONAL_FUEL_PRICES: Record<
   FuelRegionKey,
   { label: string; prices: Record<FuelTypeKey, number> }
@@ -210,6 +209,131 @@ export function haversineDistanceKm(
   return Math.round(R * c * 10) / 10;
 }
 
+export interface RouteCorridorAnalysis {
+  sameIsland: boolean;
+  roadAllowed: boolean;
+  ferryNote: string | null;
+  kaiAvailable: boolean;
+  kaiNote: string | null;
+  recommendedBadge: string | null;
+  recommendedMode: TransportMode;
+}
+
+// Determines realistic road/ferry/rail feasibility across Indonesian island groups.
+export function analyzeRouteCorridor(
+  origin: Pick<TripOrigin, "island_group" | "nearest_station_name" | "nearest_airport_iata">,
+  dest: Pick<TripOrigin, "island_group" | "nearest_station_name" | "nearest_airport_iata">
+): RouteCorridorAnalysis {
+  const o = origin.island_group;
+  const d = dest.island_group;
+  const sameIsland = o === d;
+  const pair = [o, d].sort().join(":");
+
+  let roadAllowed = sameIsland;
+  let ferryNote: string | null = null;
+
+  if (pair === "bali:jawa") {
+    roadAllowed = true;
+    ferryNote = "Termasuk penyeberangan feri Ketapang–Gilimanuk.";
+  } else if (pair === "jawa:sumatera") {
+    roadAllowed = true;
+    ferryNote = "Termasuk penyeberangan feri Merak–Bakauheni.";
+  } else if (pair === "bali:nusa_tenggara") {
+    roadAllowed = true;
+    ferryNote = "Perlu penyeberangan kapal/feri Padangbai–Lembar atau lanjutan pulau.";
+  }
+
+  const kaiSameRailIsland = sameIsland && (o === "jawa" || o === "sumatera");
+  const kaiAvailable =
+    kaiSameRailIsland &&
+    Boolean(origin.nearest_station_name && dest.nearest_station_name);
+
+  const kaiNote = kaiAvailable
+    ? null
+    : "Jalur kereta langsung belum tersedia untuk rute ini; gunakan kombinasi moda atau pesawat/kapal.";
+
+  const recommendedBadge = roadAllowed
+    ? null
+    : "Disarankan pesawat / kapal";
+
+  const recommendedMode: TransportMode = roadAllowed
+    ? kaiAvailable
+      ? "kai"
+      : "darat"
+    : origin.nearest_airport_iata && dest.nearest_airport_iata
+    ? "pesawat"
+    : "kapal";
+
+  return {
+    sameIsland,
+    roadAllowed,
+    ferryNote,
+    kaiAvailable,
+    kaiNote,
+    recommendedBadge,
+    recommendedMode,
+  };
+}
+
+export function buildOfficialTransportLink(
+  mode: TransportMode,
+  originName: string,
+  destName: string,
+  originIata?: string | null,
+  destIata?: string | null
+): { officialLabel: string; officialUrl: string } {
+  if (mode === "pesawat") {
+    if (originIata && destIata) {
+      return {
+        officialLabel: `Cek tiket ${originIata}–${destIata}`,
+        officialUrl: `https://www.traveloka.com/id-id/flight/fullsearch?ap=${encodeURIComponent(originIata)}.${encodeURIComponent(destIata)}`,
+      };
+    }
+    return {
+      officialLabel: `Cek tiket ${originName}–${destName}`,
+      officialUrl: `https://www.google.com/search?q=${encodeURIComponent(`tiket pesawat ${originName} ke ${destName}`)}`,
+    };
+  }
+  if (mode === "kai") {
+    return {
+      officialLabel: `Cek Access by KAI (${originName}–${destName})`,
+      officialUrl: `https://booking.kai.id`,
+    };
+  }
+  if (mode === "kapal") {
+    return {
+      officialLabel: `Cek jadwal kapal (${originName}–${destName})`,
+      officialUrl: "https://www.ferizy.com",
+    };
+  }
+  if (mode === "bus") {
+    return {
+      officialLabel: `Cek bus ${originName}–${destName}`,
+      officialUrl: `https://www.google.com/search?q=${encodeURIComponent(`tiket bus ${originName} ke ${destName}`)}`,
+    };
+  }
+  return {
+    officialLabel: "Cek tarif tol BPJT",
+    officialUrl: "https://bpjt.pu.go.id/cek-tarif-tol",
+  };
+}
+
+export function resolveRegionalFuelPrice(
+  originRegion: FuelRegionKey,
+  fuelType: FuelTypeKey,
+  destRegion?: FuelRegionKey
+): { pricePerLiter: number; blended: boolean } {
+  const originPrice = REGIONAL_FUEL_PRICES[originRegion].prices[fuelType];
+  if (!destRegion || destRegion === originRegion) {
+    return { pricePerLiter: originPrice, blended: false };
+  }
+  const destPrice = REGIONAL_FUEL_PRICES[destRegion].prices[fuelType];
+  return {
+    pricePerLiter: Math.round((originPrice + destPrice) / 2),
+    blended: originPrice !== destPrice,
+  };
+}
+
 export interface FuelEstimateResult {
   distanceKm: number;
   litersNeeded: number;
@@ -217,29 +341,35 @@ export interface FuelEstimateResult {
   fuelCostIdr: number;
   tollCostIdr: number;
   totalIdr: number;
+  blendedPrice: boolean;
 }
 
 export function calculateFuelCost(params: {
   distanceKm: number;
   efficiencyKmPerLiter: number;
   fuelRegion: FuelRegionKey;
+  destFuelRegion?: FuelRegionKey;
   fuelType: FuelTypeKey;
   tollCostIdr?: number;
 }): FuelEstimateResult {
   const distanceKm = Math.max(0, params.distanceKm);
   const efficiency = Math.max(1, params.efficiencyKmPerLiter);
-  const fuelPricePerLiter =
-    REGIONAL_FUEL_PRICES[params.fuelRegion].prices[params.fuelType];
+  const { pricePerLiter, blended } = resolveRegionalFuelPrice(
+    params.fuelRegion,
+    params.fuelType,
+    params.destFuelRegion
+  );
   const litersNeeded = Math.round((distanceKm / efficiency) * 10) / 10;
-  const fuelCostIdr = Math.round((distanceKm / efficiency) * fuelPricePerLiter);
+  const fuelCostIdr = Math.round((distanceKm / efficiency) * pricePerLiter);
   const tollCostIdr = Math.max(0, Math.round(params.tollCostIdr ?? 0));
   return {
     distanceKm,
     litersNeeded,
-    fuelPricePerLiter,
+    fuelPricePerLiter: pricePerLiter,
     fuelCostIdr,
     tollCostIdr,
     totalIdr: fuelCostIdr + tollCostIdr,
+    blendedPrice: blended,
   };
 }
 
@@ -269,7 +399,6 @@ export function calculateStayAndDailyCost(params: {
   const tier = COST_TIERS[params.costTier];
   const multiplier = SEASON_MULTIPLIERS[params.season].multiplier;
 
-  // Backpacker beds count per traveler; private rooms assume 2 travelers per room.
   const capacity = params.stayStyle === "backpacker" ? 1 : tier.roomCapacity;
   const roomsNeeded = Math.ceil(pax / capacity);
   const [nightMin, nightMax] = tier.nightly[params.stayStyle];
@@ -312,41 +441,46 @@ export interface TransportEstimateResult {
   formulaLabel: string;
   officialLabel: string;
   officialUrl: string;
+  corridor: RouteCorridorAnalysis;
   fuelBreakdown?: FuelEstimateResult;
 }
 
-export function calculateTransportEstimate(params: {
+export function calculateOriginAwareTransportEstimate(params: {
   mode: TransportMode;
-  originCode: string;
-  destinationCode: string;
+  origin: TripOrigin;
+  destination: TripOrigin;
   pax: number;
   roundTrip: boolean;
-  fuelRegion: FuelRegionKey;
   fuelType: FuelTypeKey;
   efficiencyKmPerLiter: number;
   tollOneWayIdr: number;
 }): TransportEstimateResult {
-  const origin =
-    INDONESIA_HUBS.find((h) => h.code === params.originCode) ?? INDONESIA_HUBS[0];
-  const dest =
-    INDONESIA_HUBS.find((h) => h.code === params.destinationCode) ??
-    INDONESIA_HUBS[8];
+  const { origin, destination } = params;
+  const corridor = analyzeRouteCorridor(origin, destination);
+  const hasCoords =
+    (origin.lat !== 0 || origin.lng !== 0) &&
+    (destination.lat !== 0 || destination.lng !== 0);
+  const straightKm = hasCoords
+    ? haversineDistanceKm(origin.lat, origin.lng, destination.lat, destination.lng)
+    : 450;
 
-  const straightKm = haversineDistanceKm(
-    origin.lat,
-    origin.lng,
-    dest.lat,
-    dest.lng
-  );
   const pax = Math.max(1, Math.round(params.pax));
   const tripLegs = params.roundTrip ? 2 : 1;
+  const link = buildOfficialTransportLink(
+    params.mode,
+    origin.name,
+    destination.name,
+    origin.nearest_airport_iata,
+    destination.nearest_airport_iata
+  );
 
   if (params.mode === "darat") {
     const roadOneWayKm = Math.round(straightKm * ROAD_WINDING_FACTOR);
     const fuel = calculateFuelCost({
       distanceKm: roadOneWayKm * tripLegs,
       efficiencyKmPerLiter: params.efficiencyKmPerLiter,
-      fuelRegion: params.fuelRegion,
+      fuelRegion: origin.fuel_region_key,
+      destFuelRegion: destination.fuel_region_key,
       fuelType: params.fuelType,
       tollCostIdr: params.tollOneWayIdr * tripLegs,
     });
@@ -362,9 +496,12 @@ export function calculateTransportEstimate(params: {
       groupMinIdr: minTotal,
       groupMaxIdr: maxTotal,
       groupMidIdr: Math.round((minTotal + maxTotal) / 2),
-      formulaLabel: `Jarak kelok estimasi ${roadOneWayKm} km${tripLegs === 2 ? " PP" : ""} · ${fuel.litersNeeded} L ${FUEL_TYPE_LABELS[params.fuelType]}`,
-      officialLabel: "Cek tarif tol BPJT",
-      officialUrl: "https://bpjt.pu.go.id/cek-tarif-tol",
+      formulaLabel: hasCoords
+        ? `Estimasi jarak darat ${roadOneWayKm} km${tripLegs === 2 ? " PP" : ""} · ${fuel.litersNeeded} L ${FUEL_TYPE_LABELS[params.fuelType]}${fuel.blendedPrice ? " (rata-rata BBM)" : ""}`
+        : "Kota asal manual tanpa koordinat: estimasi memakai jarak acuan 450 km.",
+      officialLabel: link.officialLabel,
+      officialUrl: link.officialUrl,
+      corridor,
       fuelBreakdown: fuel,
     };
   }
@@ -384,8 +521,40 @@ export function calculateTransportEstimate(params: {
     groupMinIdr,
     groupMaxIdr,
     groupMidIdr: Math.round((groupMinIdr + groupMaxIdr) / 2),
-    formulaLabel: `Jarak garis lurus ${straightKm} km${tripLegs === 2 ? " PP" : ""} · tarif referensi ${rate.label}`,
-    officialLabel: rate.officialLabel,
-    officialUrl: rate.officialUrl,
+    formulaLabel: hasCoords
+      ? `Jarak ${straightKm} km${tripLegs === 2 ? " PP" : ""} dari ${origin.name} · tarif referensi ${rate.label}`
+      : `Estimasi referensi ${rate.label} dari ${origin.name} (jarak acuan).`,
+    officialLabel: link.officialLabel,
+    officialUrl: link.officialUrl,
+    corridor,
   };
+}
+
+export function calculateTransportEstimate(params: {
+  mode: TransportMode;
+  originCode: string;
+  destinationCode: string;
+  pax: number;
+  roundTrip: boolean;
+  fuelRegion: FuelRegionKey;
+  fuelType: FuelTypeKey;
+  efficiencyKmPerLiter: number;
+  tollOneWayIdr: number;
+}): TransportEstimateResult {
+  const origin =
+    findOriginHubByCodeOrName(params.originCode) ?? resolveDestinationHub("Denpasar");
+  const destination =
+    findOriginHubByCodeOrName(params.destinationCode) ??
+    resolveDestinationHub(params.destinationCode);
+
+  return calculateOriginAwareTransportEstimate({
+    mode: params.mode,
+    origin: { ...origin, fuel_region_key: params.fuelRegion },
+    destination,
+    pax: params.pax,
+    roundTrip: params.roundTrip,
+    fuelType: params.fuelType,
+    efficiencyKmPerLiter: params.efficiencyKmPerLiter,
+    tollOneWayIdr: params.tollOneWayIdr,
+  });
 }

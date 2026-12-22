@@ -17,12 +17,14 @@ import {
   seasonSchema,
   stayStyleSchema,
   transportModeSchema,
+  tripOriginSchema,
 } from "@/lib/validation/trip-schema";
 
 export async function createCloudTripAction(input: {
   title?: string;
   destination?: string;
   templateSlug?: string;
+  origin?: z.infer<typeof tripOriginSchema> | null;
 }) {
   const { user } = await requireSession();
 
@@ -31,12 +33,14 @@ export async function createCloudTripAction(input: {
       title: z.string().trim().min(1).max(120).optional(),
       destination: z.string().trim().min(1).max(120).optional(),
       templateSlug: z.string().trim().max(80).optional(),
+      origin: tripOriginSchema.nullable().optional(),
     })
     .parse(input);
 
   const seedDraft = createDraftFromParams({
     templateSlug: parsed.templateSlug,
     to: parsed.destination || parsed.title || "Labuan Bajo",
+    origin: parsed.origin ?? null,
   });
   if (parsed.title) seedDraft.title = parsed.title;
 
@@ -79,6 +83,7 @@ export async function updateTripMetaAction(input: {
   season?: string;
   costTier?: string;
   fuelRegion?: string;
+  origin?: z.infer<typeof tripOriginSchema> | null;
 }) {
   const parsed = z
     .object({
@@ -89,6 +94,7 @@ export async function updateTripMetaAction(input: {
       season: seasonSchema.optional(),
       costTier: costTierSchema.optional(),
       fuelRegion: fuelRegionSchema.optional(),
+      origin: tripOriginSchema.nullable().optional(),
     })
     .parse(input);
 
@@ -114,6 +120,41 @@ export async function updateTripMetaAction(input: {
       parsed.fuelRegion ?? null,
     ]
   );
+
+  if (parsed.origin !== undefined) {
+    const colCheck = (await sql.query(
+      `SELECT EXISTS (
+         SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'trips' AND column_name = 'origin_kab_code'
+       ) AS exists`
+    )) as { exists: boolean }[];
+    if (colCheck[0]?.exists) {
+      const o = parsed.origin;
+      await sql.query(
+        `UPDATE trips
+            SET origin_kab_code = $2, origin_name = $3, origin_province = $4,
+                origin_timezone = $5, origin_lat = $6, origin_lng = $7,
+                origin_island_group = $8, origin_fuel_region_key = $9,
+                origin_airport_iata = $10, origin_station_name = $11
+          WHERE id = $1`,
+        o
+          ? [
+              parsed.tripId,
+              o.code,
+              o.name,
+              o.province,
+              o.timezone,
+              o.lat,
+              o.lng,
+              o.island_group,
+              o.fuel_region_key,
+              o.nearest_airport_iata,
+              o.nearest_station_name,
+            ]
+          : [parsed.tripId, null, null, null, null, null, null, null, null, null, null]
+      );
+    }
+  }
 
   revalidatePath(`/trip/${parsed.tripId}`);
   revalidatePath("/dashboard");

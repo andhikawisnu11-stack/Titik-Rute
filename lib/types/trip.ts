@@ -95,10 +95,32 @@ export interface ChecklistItem {
   done: boolean;
 }
 
+export interface TripOrigin {
+  code: string;
+  name: string;
+  province: string;
+  island_group:
+    | "sumatera"
+    | "jawa"
+    | "bali"
+    | "nusa_tenggara"
+    | "kalimantan"
+    | "sulawesi"
+    | "maluku"
+    | "papua";
+  lat: number;
+  lng: number;
+  timezone: IanaTimezone;
+  fuel_region_key: FuelRegionKey;
+  nearest_airport_iata: string | null;
+  nearest_station_name: string | null;
+}
+
 export interface TripDraft {
   id: string;
   title: string;
   destination: string;
+  origin?: TripOrigin | null;
   templateSlug?: string;
   daysCount: number;
   startDate: string; // YYYY-MM-DD in trip primary timezone

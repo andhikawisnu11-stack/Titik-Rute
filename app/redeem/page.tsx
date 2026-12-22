@@ -21,11 +21,14 @@ export default function RedeemPage() {
   } | null>(null);
 
   useEffect(() => {
-    const adapter = new LocalTripAdapter();
-    const draft = adapter.load();
-    if (draft) {
-      setDemoDraft(draft);
-    }
+    const frame = window.requestAnimationFrame(() => {
+      const adapter = new LocalTripAdapter();
+      const draft = adapter.load();
+      if (draft) {
+        setDemoDraft(draft);
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
   }, []);
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {

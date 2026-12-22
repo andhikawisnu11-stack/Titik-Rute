@@ -1,14 +1,42 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { ORIGIN_HUBS } from "@/lib/data/origin-hubs";
 import { getSql, isDatabaseConfigured } from "@/lib/db";
 import {
   ROAD_WINDING_FACTOR,
   SEASON_MULTIPLIERS,
+  analyzeRouteCorridor,
+  buildOfficialTransportLink,
   haversineDistanceKm,
+  resolveRegionalFuelPrice,
 } from "@/lib/estimator-core";
+import type { FuelRegionKey, IanaTimezone } from "@/lib/types/trip";
 
 const estimateSchema = z.object({
-  originKabCode: z.string().trim().min(2).max(16),
+  originKabCode: z.string().trim().min(2).max(60).optional(),
+  originName: z.string().trim().max(100).optional(),
+  originLat: z.number().optional(),
+  originLng: z.number().optional(),
+  originTimezone: z
+    .enum(["Asia/Jakarta", "Asia/Makassar", "Asia/Jayapura"])
+    .optional(),
+  originFuelRegionKey: z
+    .enum(["jawa_bali_nusa", "sumatera_kalimantan_sulawesi", "maluku_papua"])
+    .optional(),
+  originIslandGroup: z
+    .enum([
+      "sumatera",
+      "jawa",
+      "bali",
+      "nusa_tenggara",
+      "kalimantan",
+      "sulawesi",
+      "maluku",
+      "papua",
+    ])
+    .optional(),
+  originAirportIata: z.string().max(8).nullable().optional(),
+  originStationName: z.string().max(80).nullable().optional(),
   destKabCode: z.string().trim().min(2).max(16),
   pax: z.number().int().min(1).max(30),
   nights: z.number().int().min(1).max(30),
@@ -85,31 +113,111 @@ export async function POST(request: Request) {
   const input = parsed.data;
   const sql = getSql();
 
+  const codesToFetch = [input.destKabCode];
+  if (input.originKabCode && !input.originKabCode.startsWith("custom-")) {
+    codesToFetch.push(input.originKabCode);
+  }
+
   const kabRows = (await sql.query(
-    `SELECT kab_code, name, island_group, lat, lng, nearest_airport_iata,
+    `SELECT kab_code, name, island_group, timezone, lat, lng,
+            nearest_airport_iata, nearest_station_name,
             cost_tier_key, fuel_region_key
        FROM regions_kab
-      WHERE kab_code IN ($1, $2)`,
-    [input.originKabCode, input.destKabCode]
+      WHERE kab_code = ANY($1::text[])`,
+    [codesToFetch]
   )) as {
     kab_code: string;
     name: string;
     island_group: string;
+    timezone: IanaTimezone;
     lat: number;
     lng: number;
     nearest_airport_iata: string | null;
+    nearest_station_name: string | null;
     cost_tier_key: string;
-    fuel_region_key: string;
+    fuel_region_key: FuelRegionKey;
   }[];
 
-  const origin = kabRows.find((r) => r.kab_code === input.originKabCode);
   const dest = kabRows.find((r) => r.kab_code === input.destKabCode);
-  if (!origin || !dest) {
+  if (!dest) {
     return NextResponse.json(
-      { error: "Kode wilayah asal atau tujuan tidak ditemukan." },
+      { error: "Kode wilayah tujuan tidak ditemukan." },
       { status: 404 }
     );
   }
+
+  const dbOrigin = input.originKabCode
+    ? kabRows.find((r) => r.kab_code === input.originKabCode)
+    : undefined;
+  const hubOrigin = input.originKabCode
+    ? ORIGIN_HUBS.find((h) => h.code === input.originKabCode)
+    : undefined;
+
+  // Accept DB row, curated hub fallback, or explicit custom origin coordinates.
+  const origin = dbOrigin
+    ? {
+        code: dbOrigin.kab_code,
+        name: dbOrigin.name,
+        island_group: (dbOrigin.island_group || "jawa") as NonNullable<
+          typeof input.originIslandGroup
+        >,
+        lat: Number(dbOrigin.lat),
+        lng: Number(dbOrigin.lng),
+        timezone: dbOrigin.timezone,
+        fuel_region_key: dbOrigin.fuel_region_key,
+        nearest_airport_iata: dbOrigin.nearest_airport_iata,
+        nearest_station_name: dbOrigin.nearest_station_name,
+      }
+    : hubOrigin
+    ? {
+        code: hubOrigin.code,
+        name: hubOrigin.name,
+        island_group: hubOrigin.island_group,
+        lat: hubOrigin.lat,
+        lng: hubOrigin.lng,
+        timezone: hubOrigin.timezone,
+        fuel_region_key: hubOrigin.fuel_region_key,
+        nearest_airport_iata: hubOrigin.nearest_airport_iata,
+        nearest_station_name: hubOrigin.nearest_station_name,
+      }
+    : input.originLat !== undefined && input.originLng !== undefined
+    ? {
+        code: input.originKabCode ?? "custom-origin",
+        name: input.originName ?? "Kota Asal",
+        island_group: input.originIslandGroup ?? "jawa",
+        lat: input.originLat,
+        lng: input.originLng,
+        timezone: input.originTimezone ?? "Asia/Jakarta",
+        fuel_region_key: input.originFuelRegionKey ?? "jawa_bali_nusa",
+        nearest_airport_iata: input.originAirportIata ?? null,
+        nearest_station_name: input.originStationName ?? null,
+      }
+    : null;
+
+  if (!origin) {
+    return NextResponse.json(
+      { error: "Pilih kota asal terlebih dahulu untuk menghitung estimasi." },
+      { status: 400 }
+    );
+  }
+
+  const destHubFallback = ORIGIN_HUBS.find((h) => h.code === dest.kab_code);
+  const corridor = analyzeRouteCorridor(
+    {
+      island_group: origin.island_group,
+      nearest_airport_iata: origin.nearest_airport_iata,
+      nearest_station_name: origin.nearest_station_name,
+    },
+    {
+      island_group: (dest.island_group ||
+        destHubFallback?.island_group ||
+        "jawa") as NonNullable<typeof input.originIslandGroup>,
+      nearest_airport_iata:
+        dest.nearest_airport_iata ?? destHubFallback?.nearest_airport_iata ?? null,
+      nearest_station_name:
+        dest.nearest_station_name ?? destHubFallback?.nearest_station_name ?? null,
+    }
+  );
 
   const tierRows = (await sql.query(
     `SELECT * FROM cost_tiers WHERE tier_key = $1 LIMIT 1`,
@@ -117,19 +225,16 @@ export async function POST(request: Request) {
   )) as Record<string, unknown>[];
   const tier = tierRows[0];
 
-  const fuelRows = (await sql.query(
-    `SELECT price_per_liter_idr
-       FROM regional_fuel_prices
-      WHERE region_key = $1 AND fuel_type = $2
-      LIMIT 1`,
-    [origin.fuel_region_key, input.fuelType]
-  )) as { price_per_liter_idr: number }[];
-  const fuelPrice = Number(fuelRows[0]?.price_per_liter_idr ?? 15950);
+  const { pricePerLiter: fuelPrice, blended: fuelBlended } =
+    resolveRegionalFuelPrice(
+      origin.fuel_region_key,
+      input.fuelType,
+      dest.fuel_region_key
+    );
 
   const straightKm = haversineDistanceKm(origin.lat, origin.lng, dest.lat, dest.lng);
   const legs = input.roundTrip ? 2 : 1;
 
-  // Lodging & daily cost calculation from Neon cost_tiers
   const seasonMult = SEASON_MULTIPLIERS[input.seasonType].multiplier;
   const capacity = input.stayStyle === "backpacker" ? 1 : Number(tier?.room_capacity ?? 2);
   const rooms = Math.ceil(input.pax / capacity);
@@ -149,17 +254,25 @@ export async function POST(request: Request) {
   let transportMinPerPax = 0;
   let transportMaxPerPax = 0;
   let distanceKm = straightKm * legs;
-  let officialLabel = "Cek Traveloka";
-  let officialUrl = "https://www.traveloka.com/id-id";
 
-  // 1) Flights: Travelpayouts (explicit currency=idr) with 24h cache
+  const dynamicLink = buildOfficialTransportLink(
+    input.mode,
+    origin.name,
+    dest.name,
+    origin.nearest_airport_iata,
+    dest.nearest_airport_iata
+  );
+  let officialLabel = dynamicLink.officialLabel;
+  let officialUrl = dynamicLink.officialUrl;
+
   if (input.mode === "pesawat") {
-    officialLabel = "Cek Harga Resmi (Traveloka)";
-    officialUrl = "https://www.traveloka.com/id-id/flight";
-
     const token = process.env.TRAVELPAYOUTS_TOKEN?.trim();
-    if (token && origin.nearest_airport_iata && dest.nearest_airport_iata) {
-      const cacheKey = `aviasales:${origin.nearest_airport_iata}:${dest.nearest_airport_iata}:${input.departureDate}:${input.roundTrip ? "rt" : "ow"}`;
+    const oIata = origin.nearest_airport_iata;
+    const dIata = dest.nearest_airport_iata ?? destHubFallback?.nearest_airport_iata;
+
+    if (token && oIata && dIata) {
+      // Unique cache key per origin-destination pair and departure date.
+      const cacheKey = `flight:${oIata}:${dIata}:${input.departureDate}:${input.roundTrip ? "rt" : "ow"}`;
       const cached = await readCache(cacheKey);
       if (cached && typeof cached.price === "number") {
         source = "aviasales_cache";
@@ -168,8 +281,8 @@ export async function POST(request: Request) {
       } else {
         try {
           const url = new URL("https://api.travelpayouts.com/aviasales/v3/prices_for_dates");
-          url.searchParams.set("origin", origin.nearest_airport_iata);
-          url.searchParams.set("destination", dest.nearest_airport_iata);
+          url.searchParams.set("origin", oIata);
+          url.searchParams.set("destination", dIata);
           url.searchParams.set("departure_at", input.departureDate);
           url.searchParams.set("one_way", input.roundTrip ? "false" : "true");
           url.searchParams.set("currency", "idr");
@@ -188,7 +301,7 @@ export async function POST(request: Request) {
             }
           }
         } catch {
-          // Fall back silently to Haversine rate formula.
+          // Fall back to Haversine formula.
         }
       }
     }
@@ -207,15 +320,11 @@ export async function POST(request: Request) {
       transportMaxPerPax = Math.round(oneWay * high * legs);
     }
   } else if (input.mode === "darat") {
-    officialLabel = "Cek Tarif Tol BPJT";
-    officialUrl = "https://bpjt.pu.go.id/cek-tarif-tol";
-
     let roadOneWayKm = Math.round(straightKm * ROAD_WINDING_FACTOR);
-    const sameIsland = origin.island_group === dest.island_group;
     const orsKey = process.env.ORS_HEIGIT_API_KEY?.trim();
 
-    if (orsKey && sameIsland) {
-      const cacheKey = `ors:${input.originKabCode}:${input.destKabCode}`;
+    if (orsKey && corridor.sameIsland) {
+      const cacheKey = `road:${origin.code}:${dest.kab_code}`;
       const cached = await readCache(cacheKey);
       if (cached && typeof cached.distanceKm === "number") {
         roadOneWayKm = cached.distanceKm;
@@ -262,7 +371,6 @@ export async function POST(request: Request) {
     transportMinPerPax = Math.round((groupTotal * 0.92) / input.pax);
     transportMaxPerPax = Math.round((groupTotal * 1.12) / input.pax);
   } else {
-    // KAI, Bus, Kapal: prioritize corridor_presets, fallback to transport_rate_config
     const presetRows = (await sql.query(
       `SELECT min_idr, max_idr, official_label, official_url
          FROM corridor_presets
@@ -270,7 +378,7 @@ export async function POST(request: Request) {
           AND ((origin_kab_code = $1 AND dest_kab_code = $2)
             OR (origin_kab_code = $2 AND dest_kab_code = $1))
         LIMIT 1`,
-      [input.originKabCode, input.destKabCode, input.mode]
+      [origin.code, dest.kab_code, input.mode]
     )) as {
       min_idr: number;
       max_idr: number;
@@ -297,8 +405,6 @@ export async function POST(request: Request) {
       const oneWay = base + straightKm * perKm;
       transportMinPerPax = Math.round(oneWay * low * legs);
       transportMaxPerPax = Math.round(oneWay * high * legs);
-      officialLabel = String(rate?.official_label ?? "Cek Harga Resmi");
-      officialUrl = String(rate?.official_url ?? "https://www.traveloka.com/id-id");
     }
   }
 
@@ -310,8 +416,10 @@ export async function POST(request: Request) {
     disclaimer: DISCLAIMER,
     distanceKm: Math.round(distanceKm * 10) / 10,
     fuelPricePerLiterIdr: fuelPrice,
+    fuelBlended,
     officialLabel,
     officialUrl,
+    corridor,
     breakdown: {
       transportMinPerPax,
       transportMaxPerPax,

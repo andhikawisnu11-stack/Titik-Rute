@@ -160,6 +160,7 @@ export function formatWhatsAppSummary(
   const lines: string[] = [
     `*Ringkasan Patungan TitikRute*`,
     `Trip: ${trip.title} (${trip.daysCount}H${Math.max(1, trip.daysCount - 1)}M)`,
+    ...(trip.origin ? [`Rute berangkat: ${trip.origin.name} → ${trip.destination}`] : []),
     `Total tercatat: ${formatRupiah(totalIdr)} (${trip.members.length} orang, rata-rata ${formatRupiah(perPersonAvg)}/org)`,
     "",
     "*Saldo per Anggota*",

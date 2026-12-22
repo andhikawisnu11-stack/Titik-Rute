@@ -1,3 +1,7 @@
+import {
+  createCustomOrigin,
+  findOriginHubByCodeOrName,
+} from "./origin-hubs";
 import { ROUTE_TEMPLATES } from "./route-templates";
 import { computeEqualSplits } from "../split-bill";
 import {
@@ -13,6 +17,7 @@ import type {
   TripDraft,
   TripItem,
   TripMember,
+  TripOrigin,
 } from "../types/trip";
 
 const DEFAULT_NAMES = ["Raka", "Dina", "Bima", "Sari"];
@@ -88,37 +93,48 @@ function resolveTierAndFuel(destination: string): {
   };
 }
 
-function buildLabuanBajoItems(startDate: string): TripItem[] {
+function buildLabuanBajoItems(
+  startDate: string,
+  origin?: TripOrigin | null
+): TripItem[] {
   const d1 = startDate;
   const d2 = addDaysToYmd(startDate, 1);
   const d3 = addDaysToYmd(startDate, 2);
   const d4 = addDaysToYmd(startDate, 3);
 
+  const originName = origin?.name ?? "Kota asal";
+  const originTz: IanaTimezone = origin?.timezone ?? "Asia/Makassar";
+
   return [
     makeItem(1, 0, {
       id: "lbj-1",
-      title: "Penerbangan Jakarta ke Labuan Bajo",
+      title: origin
+        ? `Perjalanan ${originName} ke Labuan Bajo`
+        : "Perjalanan menuju Labuan Bajo",
       category: "transport",
-      startUtcIso: localWallTimeToUtcIso(d1, "10:00", "Asia/Jakarta"),
+      startUtcIso: localWallTimeToUtcIso(d1, "10:00", originTz),
       endUtcIso: localWallTimeToUtcIso(d1, "13:20", "Asia/Makassar"),
       timezone: "Asia/Makassar",
       locationLabel: "Bandara Komodo (LBJ)",
       lat: -8.4867,
       lng: 119.8891,
       estimateIdr: 1850000,
-      notes: "Tiba siang WITA, langsung menuju penginapan di sekitar dermaga.",
+      notes: origin
+        ? "Tiba siang WITA, langsung menuju penginapan di sekitar dermaga."
+        : "Pilih kota asalmu untuk menyesuaikan jadwal & estimasi tiket berangkat.",
       transport: {
         mode: "pesawat",
-        originLabel: "Jakarta (CGK)",
-        originTimezone: "Asia/Jakarta",
-        originLat: -6.1256,
-        originLng: 106.6559,
+        originLabel: origin
+          ? `${origin.name}${origin.nearest_airport_iata ? ` (${origin.nearest_airport_iata})` : ""}`
+          : "Pilih kota asal",
+        originTimezone: originTz,
+        originLat: origin && origin.lat !== 0 ? origin.lat : undefined,
+        originLng: origin && origin.lng !== 0 ? origin.lng : undefined,
         destinationLabel: "Labuan Bajo (LBJ)",
         destinationTimezone: "Asia/Makassar",
         destinationLat: -8.4867,
         destinationLng: 119.8891,
-        carrierName: "Batik Air / Citilink (contoh)",
-        seatInfo: "12A-12D",
+        carrierName: undefined,
         officialUrl: "https://www.traveloka.com/id-id/flight",
       },
     }),
@@ -195,17 +211,26 @@ function buildLabuanBajoItems(startDate: string): TripItem[] {
   ];
 }
 
-function buildJogjaSoloItems(startDate: string): TripItem[] {
+function buildJogjaSoloItems(
+  startDate: string,
+  origin?: TripOrigin | null
+): TripItem[] {
   const d1 = startDate;
   const d2 = addDaysToYmd(startDate, 1);
   const d3 = addDaysToYmd(startDate, 2);
 
+  const originTz: IanaTimezone = origin?.timezone ?? "Asia/Jakarta";
+  const hasKai = Boolean(origin?.island_group === "jawa" && origin?.nearest_station_name);
+  const mode = hasKai ? "kai" : origin && origin.island_group !== "jawa" ? "pesawat" : "darat";
+
   return [
     makeItem(1, 0, {
       id: "jog-1",
-      title: "Kereta Taksaka Jakarta ke Yogyakarta",
+      title: origin
+        ? `Perjalanan ${origin.name} ke Yogyakarta`
+        : "Perjalanan menuju Yogyakarta",
       category: "transport",
-      startUtcIso: localWallTimeToUtcIso(d1, "06:40", "Asia/Jakarta"),
+      startUtcIso: localWallTimeToUtcIso(d1, "06:40", originTz),
       endUtcIso: localWallTimeToUtcIso(d1, "13:15", "Asia/Jakarta"),
       timezone: "Asia/Jakarta",
       locationLabel: "Stasiun Yogyakarta (Tugu)",
@@ -213,14 +238,18 @@ function buildJogjaSoloItems(startDate: string): TripItem[] {
       lng: 110.3635,
       estimateIdr: 420000,
       transport: {
-        mode: "kai",
-        originLabel: "Gambir (GMR)",
-        originTimezone: "Asia/Jakarta",
-        destinationLabel: "Yogyakarta (YK)",
+        mode,
+        originLabel: origin?.name ?? "Pilih kota asal",
+        originTimezone: originTz,
+        originLat: origin && origin.lat !== 0 ? origin.lat : undefined,
+        originLng: origin && origin.lng !== 0 ? origin.lng : undefined,
+        destinationLabel: "Yogyakarta (YK / YIA)",
         destinationTimezone: "Asia/Jakarta",
-        carrierName: "KA Taksaka Pagi",
-        seatInfo: "Eksekutif 4 · 7A-7D",
-        officialUrl: "https://booking.kai.id",
+        destinationLat: -7.7892,
+        destinationLng: 110.3635,
+        officialUrl: hasKai
+          ? "https://booking.kai.id"
+          : "https://www.traveloka.com/id-id/flight",
       },
     }),
     makeItem(1, 1, {
@@ -350,22 +379,28 @@ function buildGenericItems(
   destination: string,
   daysCount: number,
   startDate: string,
-  timezone: IanaTimezone
+  timezone: IanaTimezone,
+  origin?: TripOrigin | null
 ): TripItem[] {
   const items: TripItem[] = [];
+  const originTz: IanaTimezone = origin?.timezone ?? timezone;
   items.push(
     makeItem(1, 0, {
       id: "gen-1",
-      title: `Perjalanan menuju ${destination}`,
+      title: origin
+        ? `Perjalanan ${origin.name} ke ${destination}`
+        : `Perjalanan menuju ${destination}`,
       category: "transport",
-      startUtcIso: localWallTimeToUtcIso(startDate, "08:00", "Asia/Jakarta"),
+      startUtcIso: localWallTimeToUtcIso(startDate, "08:00", originTz),
       endUtcIso: localWallTimeToUtcIso(startDate, "11:15", timezone),
       timezone,
       locationLabel: destination,
       transport: {
-        mode: timezone === "Asia/Jakarta" ? "darat" : "pesawat",
-        originLabel: "Kota asal (WIB)",
-        originTimezone: "Asia/Jakarta",
+        mode: origin && origin.timezone === timezone ? "darat" : "pesawat",
+        originLabel: origin?.name ?? "Pilih kota asal",
+        originTimezone: originTz,
+        originLat: origin && origin.lat !== 0 ? origin.lat : undefined,
+        originLng: origin && origin.lng !== 0 ? origin.lng : undefined,
         destinationLabel: destination,
         destinationTimezone: timezone,
       },
@@ -405,11 +440,28 @@ function buildGenericItems(
 export function createDraftFromParams(input: {
   templateSlug?: string;
   to?: string;
+  from?: string;
+  fromName?: string;
+  fromTz?: string;
   days?: string;
   pax?: string;
   stay?: string;
   date?: string;
+  origin?: TripOrigin | null;
 }): TripDraft {
+  const resolvedOrigin: TripOrigin | null =
+    input.origin ??
+    findOriginHubByCodeOrName(input.from) ??
+    findOriginHubByCodeOrName(input.fromName) ??
+    (input.fromName?.trim()
+      ? createCustomOrigin(
+          input.fromName.trim(),
+          input.fromTz === "Asia/Makassar" || input.fromTz === "Asia/Jayapura"
+            ? input.fromTz
+            : "Asia/Jakarta"
+        )
+      : null);
+
   const matchedTemplate = input.templateSlug
     ? ROUTE_TEMPLATES.find((r) => r.slug === input.templateSlug)
     : undefined;
@@ -440,13 +492,13 @@ export function createDraftFromParams(input: {
 
   let items: TripItem[];
   if (matchedTemplate?.slug === "labuan-bajo-4h3m" || (!matchedTemplate && destination.toLowerCase().includes("bajo"))) {
-    items = buildLabuanBajoItems(startDate);
+    items = buildLabuanBajoItems(startDate, resolvedOrigin);
   } else if (matchedTemplate?.slug === "yogyakarta-solo-3h2m" || (!matchedTemplate && destination.toLowerCase().includes("jogja"))) {
-    items = buildJogjaSoloItems(startDate);
+    items = buildJogjaSoloItems(startDate, resolvedOrigin);
   } else if (matchedTemplate?.slug === "raja-ampat-5h4m") {
     items = buildRajaAmpatItems(startDate);
   } else {
-    items = buildGenericItems(destination, daysCount, startDate, timezone);
+    items = buildGenericItems(destination, daysCount, startDate, timezone, resolvedOrigin);
   }
 
   const allIds = members.map((m) => m.id);
@@ -514,6 +566,7 @@ export function createDraftFromParams(input: {
     id: "demo-trip-1",
     title: `${destination}`,
     destination,
+    origin: resolvedOrigin,
     templateSlug: matchedTemplate?.slug,
     daysCount,
     startDate,

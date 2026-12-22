@@ -2,14 +2,18 @@
 
 import { useMemo, useState } from "react";
 import {
+  ORIGIN_HUBS,
+  resolveDestinationHub,
+} from "@/lib/data/origin-hubs";
+import {
   COST_TIERS,
   FUEL_TYPE_LABELS,
-  INDONESIA_HUBS,
   REGIONAL_FUEL_PRICES,
   SEASON_MULTIPLIERS,
   TRANSPORT_RATE_CONFIG,
+  analyzeRouteCorridor,
+  calculateOriginAwareTransportEstimate,
   calculateStayAndDailyCost,
-  calculateTransportEstimate,
 } from "@/lib/estimator-core";
 import {
   computeEqualSplits,
@@ -30,8 +34,10 @@ import type {
   TransportMode,
   TripDraft,
   TripExpense,
+  TripOrigin,
   TripStorageCapabilities,
 } from "@/lib/types/trip";
+import { OriginSelector } from "../OriginSelector";
 import {
   CheckGlyph,
   CopyGlyph,
@@ -62,20 +68,25 @@ export function BudgetTab({
   onUpdateTrip,
   onTriggerUpgrade,
 }: BudgetTabProps) {
-  // Estimator local state
-  const [originCode, setOriginCode] = useState("CGK");
-  const [destCode, setDestCode] = useState(() => {
-    const lower = trip.destination.toLowerCase();
-    if (lower.includes("jogja") || lower.includes("yogyakarta")) return "YIA";
-    if (lower.includes("bandung")) return "BDO";
-    if (lower.includes("raja ampat") || lower.includes("sorong")) return "SOQ";
-    if (lower.includes("bali") || lower.includes("penida")) return "DPS";
-    if (lower.includes("bromo") || lower.includes("malang")) return "MLG";
-    return "LBJ";
-  });
-  const [transportMode, setTransportMode] = useState<TransportMode>(() =>
-    trip.destination.toLowerCase().includes("bandung") ? "darat" : "pesawat"
+  const destinationHub = useMemo(
+    () => resolveDestinationHub(trip.destination),
+    [trip.destination]
   );
+
+  const [destCode, setDestCode] = useState(destinationHub.code);
+  const selectedDest = useMemo(
+    () => ORIGIN_HUBS.find((h) => h.code === destCode) ?? destinationHub,
+    [destCode, destinationHub]
+  );
+
+  const activeOrigin = trip.origin ?? null;
+  const corridor = useMemo(
+    () =>
+      activeOrigin ? analyzeRouteCorridor(activeOrigin, selectedDest) : null,
+    [activeOrigin, selectedDest]
+  );
+
+  const [transportMode, setTransportMode] = useState<TransportMode>("pesawat");
   const [roundTrip, setRoundTrip] = useState(true);
   const [fuelType, setFuelType] = useState<FuelTypeKey>("pertamax");
   const [efficiency, setEfficiency] = useState("12");
@@ -107,31 +118,28 @@ export function BudgetTab({
     [trip.members.length, trip.daysCount, trip.stayStyle, trip.season, trip.costTier]
   );
 
-  const transportEstimate = useMemo(
-    () =>
-      calculateTransportEstimate({
-        mode: transportMode,
-        originCode,
-        destinationCode: destCode,
-        pax: trip.members.length,
-        roundTrip,
-        fuelRegion: trip.fuelRegion,
-        fuelType,
-        efficiencyKmPerLiter: Number.parseFloat(efficiency) || 12,
-        tollOneWayIdr: Number.parseInt(tollOneWay.replace(/[^\d]/g, ""), 10) || 0,
-      }),
-    [
-      transportMode,
-      originCode,
-      destCode,
-      trip.members.length,
+  const transportEstimate = useMemo(() => {
+    if (!activeOrigin) return null;
+    return calculateOriginAwareTransportEstimate({
+      mode: transportMode,
+      origin: activeOrigin,
+      destination: selectedDest,
+      pax: trip.members.length,
       roundTrip,
-      trip.fuelRegion,
       fuelType,
-      efficiency,
-      tollOneWay,
-    ]
-  );
+      efficiencyKmPerLiter: Number.parseFloat(efficiency) || 12,
+      tollOneWayIdr: Number.parseInt(tollOneWay.replace(/[^\d]/g, ""), 10) || 0,
+    });
+  }, [
+    activeOrigin,
+    transportMode,
+    selectedDest,
+    trip.members.length,
+    roundTrip,
+    fuelType,
+    efficiency,
+    tollOneWay,
+  ]);
 
   const totalExpensesIdr = useMemo(
     () => computeTotalExpensesIdr(trip.expenses),
@@ -228,7 +236,7 @@ export function BudgetTab({
     }
 
     const newExpense: TripExpense = {
-      id: `exp-${Date.now()}`,
+      id: `exp-${crypto.randomUUID()}`,
       title,
       category: expCategory,
       payerId,
@@ -475,26 +483,20 @@ export function BudgetTab({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label
-                  htmlFor="est-origin"
-                  className="block text-[12px] font-semibold text-[#181818]"
-                >
-                  Kota asal
-                </label>
-                <select
-                  id="est-origin"
-                  value={originCode}
-                  onChange={(event) => setOriginCode(event.target.value)}
-                  className="mt-1 min-h-[42px] w-full rounded-xl border border-[#E6E2DA] bg-[#F8F7F4] px-3 text-[14px]"
-                >
-                  {INDONESIA_HUBS.map((hub) => (
-                    <option key={hub.code} value={hub.code}>
-                      {hub.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <OriginSelector
+                id="est-origin"
+                label="Kota asal"
+                value={activeOrigin}
+                onChange={(nextOrigin: TripOrigin | null) =>
+                  onUpdateTrip((prev) => ({
+                    ...prev,
+                    origin: nextOrigin,
+                    fuelRegion: nextOrigin?.fuel_region_key ?? prev.fuelRegion,
+                  }))
+                }
+                mode={capabilities.mode === "server" ? "db" : "local"}
+                placeholder="Pilih kota asal..."
+              />
 
               <div>
                 <label
@@ -509,14 +511,32 @@ export function BudgetTab({
                   onChange={(event) => setDestCode(event.target.value)}
                   className="mt-1 min-h-[42px] w-full rounded-xl border border-[#E6E2DA] bg-[#F8F7F4] px-3 text-[14px]"
                 >
-                  {INDONESIA_HUBS.map((hub) => (
+                  {ORIGIN_HUBS.map((hub) => (
                     <option key={hub.code} value={hub.code}>
-                      {hub.label}
+                      {hub.name} ({hub.province})
                     </option>
                   ))}
                 </select>
               </div>
             </div>
+
+            {corridor?.recommendedBadge && transportMode === "darat" && (
+              <p className="rounded-xl bg-[#C45C3E]/12 border border-[#C45C3E]/30 px-3 py-2 text-[12px] font-medium text-[#B14D31]">
+                {corridor.recommendedBadge}: jalur darat langsung lintas laut belum tersedia untuk rute ini.
+              </p>
+            )}
+
+            {corridor?.ferryNote && transportMode === "darat" && (
+              <p className="rounded-xl bg-[#14453D]/10 px-3 py-2 text-[12px] font-medium text-[#14453D]">
+                {corridor.ferryNote}
+              </p>
+            )}
+
+            {corridor && !corridor.kaiAvailable && transportMode === "kai" && (
+              <p className="rounded-xl bg-[#C45C3E]/12 border border-[#C45C3E]/30 px-3 py-2 text-[12px] font-medium text-[#B14D31]">
+                {corridor.kaiNote}
+              </p>
+            )}
 
             {transportMode === "darat" && (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -614,52 +634,60 @@ export function BudgetTab({
               </div>
             )}
 
-            <div className="rounded-xl bg-[#F8F7F4] border border-[#E6E2DA] p-4 space-y-2 text-[13px]">
-              <p className="text-[12px] text-[#6B6B6B] tabular-nums">
-                {transportEstimate.formulaLabel}
-              </p>
-              <div className="flex justify-between gap-2 tabular-nums">
-                <span className="text-[#6B6B6B]">Per orang</span>
-                <span className="font-semibold text-[#181818]">
-                  {formatRupiah(transportEstimate.perPersonMinIdr)} –{" "}
-                  {formatRupiah(transportEstimate.perPersonMaxIdr)}
-                </span>
+            {!transportEstimate || !activeOrigin ? (
+              <div className="rounded-xl bg-[#F8F7F4] border border-dashed border-[#E6E2DA] p-4 text-[13px] text-[#6B6B6B]">
+                Pilih <strong className="text-[#181818]">kota asal</strong> di atas untuk menghitung jarak, rekomendasi moda, dan estimasi tiket berangkat.
               </div>
-              <div className="flex justify-between gap-2 tabular-nums pt-2 border-t border-[#E6E2DA]">
-                <span className="font-bold text-[#181818]">Total grup</span>
-                <span className="font-bold text-[#14453D]">
-                  {formatRupiah(transportEstimate.groupMinIdr)} –{" "}
-                  {formatRupiah(transportEstimate.groupMaxIdr)}
-                </span>
-              </div>
-              <a
-                href={transportEstimate.officialUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 pt-1 text-[12px] font-semibold text-[#14453D] hover:underline"
-              >
-                <span>{transportEstimate.officialLabel}</span>
-                <ExternalGlyph className="w-3 h-3" />
-              </a>
-            </div>
+            ) : (
+              <>
+                <div className="rounded-xl bg-[#F8F7F4] border border-[#E6E2DA] p-4 space-y-2 text-[13px]">
+                  <p className="text-[12px] text-[#6B6B6B] tabular-nums">
+                    {transportEstimate.formulaLabel}
+                  </p>
+                  <div className="flex justify-between gap-2 tabular-nums">
+                    <span className="text-[#6B6B6B]">Per orang</span>
+                    <span className="font-semibold text-[#181818]">
+                      {formatRupiah(transportEstimate.perPersonMinIdr)} –{" "}
+                      {formatRupiah(transportEstimate.perPersonMaxIdr)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2 tabular-nums pt-2 border-t border-[#E6E2DA]">
+                    <span className="font-bold text-[#181818]">Total grup</span>
+                    <span className="font-bold text-[#14453D]">
+                      {formatRupiah(transportEstimate.groupMinIdr)} –{" "}
+                      {formatRupiah(transportEstimate.groupMaxIdr)}
+                    </span>
+                  </div>
+                  <a
+                    href={transportEstimate.officialUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 pt-1 text-[12px] font-semibold text-[#14453D] hover:underline"
+                  >
+                    <span>{transportEstimate.officialLabel}</span>
+                    <ExternalGlyph className="w-3 h-3" />
+                  </a>
+                </div>
 
-            <button
-              type="button"
-              onClick={() =>
-                lockEstimateToExpenses(
-                  `Estimasi transport ${
-                    transportMode === "darat"
-                      ? "BBM & tol"
-                      : TRANSPORT_RATE_CONFIG[transportMode].label
-                  } (${originCode}-${destCode}${roundTrip ? " PP" : ""})`,
-                  transportEstimate.groupMidIdr,
-                  "transport"
-                )
-              }
-              className="inline-flex min-h-[44px] w-full items-center justify-center rounded-full bg-[#181818] px-5 text-[13px] font-semibold text-white hover:bg-[#14453D] transition-colors"
-            >
-              Kunci ke Anggaran ({formatRupiah(transportEstimate.groupMidIdr)})
-            </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    lockEstimateToExpenses(
+                      `Estimasi transport ${
+                        transportMode === "darat"
+                          ? "BBM & tol"
+                          : TRANSPORT_RATE_CONFIG[transportMode].label
+                      } (${activeOrigin.name}–${selectedDest.name}${roundTrip ? " PP" : ""})`,
+                      transportEstimate.groupMidIdr,
+                      "transport"
+                    )
+                  }
+                  className="inline-flex min-h-[44px] w-full items-center justify-center rounded-full bg-[#181818] px-5 text-[13px] font-semibold text-white hover:bg-[#14453D] transition-colors"
+                >
+                  Kunci ke Anggaran ({formatRupiah(transportEstimate.groupMidIdr)})
+                </button>
+              </>
+            )}
           </div>
         </div>
       </section>

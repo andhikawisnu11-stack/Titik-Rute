@@ -27,11 +27,10 @@ export function FloatingNavbar({ isHome = true }: { isHome?: boolean }) {
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const firstMenuLinkRef = useRef<HTMLAnchorElement>(null);
 
+  const isScrolled = !isHome || scrolled;
+
   useEffect(() => {
-    if (!isHome) {
-      setScrolled(true);
-      return;
-    }
+    if (!isHome) return;
 
     const onScroll = () => {
       setScrolled(window.scrollY >= 80);
@@ -85,7 +84,7 @@ export function FloatingNavbar({ isHome = true }: { isHome?: boolean }) {
           <nav
             aria-label="Navigasi utama"
             className={`pointer-events-auto flex items-center justify-between gap-3 rounded-full transition-all duration-[250ms] ease-out ${
-              scrolled
+              isScrolled
                 ? "w-full max-w-[920px] px-4 py-2 bg-[#F8F7F4]/88 backdrop-blur-xl border border-black/10 shadow-md text-[#181818]"
                 : "w-full max-w-[1140px] px-5 py-2.5 bg-[#181818]/30 backdrop-blur-xl border border-white/30 text-white"
             }`}
@@ -99,46 +98,46 @@ export function FloatingNavbar({ isHome = true }: { isHome?: boolean }) {
                 <span>TitikRute</span>
               </Link>
 
-              <a
+              <Link
                 href="/#rute-siap-pakai"
                 onClick={handleFindRoute}
                 className={`hidden lg:inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  scrolled
+                  isScrolled
                     ? "bg-[#FFFFFF] border border-[#E6E2DA] text-[#595959] hover:text-[#181818] hover:border-[#181818]/30"
                     : "bg-white/15 border border-white/25 text-white hover:bg-white/25"
                 }`}
               >
                 <SearchGlyph className="w-3.5 h-3.5 shrink-0" />
                 <span>Cari rute</span>
-              </a>
+              </Link>
             </div>
 
             <div className="flex items-center gap-1 lg:gap-2">
               {NAV_LINKS.map((item) => (
-                <a
+                <Link
                   key={item.href}
                   href={item.href}
                   className={`px-2.5 lg:px-3 py-1.5 rounded-full text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    scrolled
+                    isScrolled
                       ? "text-[#181818]/85 hover:text-[#181818] hover:bg-black/5"
                       : "text-white/95 hover:text-white hover:bg-white/15"
                   }`}
                 >
                   {item.label}
-                </a>
+                </Link>
               ))}
 
               <span
                 aria-hidden="true"
                 className={`mx-1 h-4 w-px shrink-0 ${
-                  scrolled ? "bg-[#181818]/15" : "bg-white/30"
+                  isScrolled ? "bg-[#181818]/15" : "bg-white/30"
                 }`}
               />
 
               <Link
                 href="/demo"
                 className={`px-3.5 py-1.5 rounded-full text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  scrolled
+                  isScrolled
                     ? "bg-[#181818] text-white hover:bg-[#14453D]"
                     : "bg-white text-[#181818] hover:bg-[#F8F7F4]"
                 }`}
@@ -149,7 +148,7 @@ export function FloatingNavbar({ isHome = true }: { isHome?: boolean }) {
               <Link
                 href="/auth/sign-in"
                 className={`px-3 py-1.5 rounded-full text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  scrolled
+                  isScrolled
                     ? "text-[#181818] hover:bg-black/5"
                     : "text-white border border-white/35 hover:bg-white/20"
                 }`}
@@ -164,7 +163,7 @@ export function FloatingNavbar({ isHome = true }: { isHome?: boolean }) {
         <div className="flex md:hidden items-center justify-between px-4 pt-3">
           <div
             className={`pointer-events-auto flex w-full items-center justify-between rounded-full px-3.5 py-2 transition-all duration-[250ms] ${
-              scrolled
+              isScrolled
                 ? "bg-[#F8F7F4]/92 backdrop-blur-xl border border-black/10 shadow-md text-[#181818]"
                 : "bg-[#181818]/35 backdrop-blur-xl border border-white/25 text-white"
             }`}
@@ -181,7 +180,7 @@ export function FloatingNavbar({ isHome = true }: { isHome?: boolean }) {
               <Link
                 href="/auth/sign-in"
                 className={`inline-flex items-center justify-center rounded-full px-3.5 min-h-[36px] text-[13px] font-semibold transition-colors ${
-                  scrolled
+                  isScrolled
                     ? "bg-[#181818] text-white"
                     : "bg-white text-[#181818]"
                 }`}
@@ -196,7 +195,7 @@ export function FloatingNavbar({ isHome = true }: { isHome?: boolean }) {
                 aria-controls="mobile-menu-drawer"
                 aria-label={menuOpen ? "Tutup menu navigasi" : "Buka menu navigasi"}
                 className={`inline-flex items-center justify-center gap-1.5 rounded-full px-3 min-h-[36px] text-[13px] font-medium transition-colors ${
-                  scrolled
+                  isScrolled
                     ? "border border-[#E6E2DA] bg-white text-[#181818]"
                     : "border border-white/30 bg-white/15 text-white"
                 }`}
@@ -252,7 +251,7 @@ export function FloatingNavbar({ isHome = true }: { isHome?: boolean }) {
             </div>
             <nav aria-label="Menu mobile" className="mt-3 flex flex-col gap-1">
               {NAV_LINKS.map((item, idx) => (
-                <a
+                <Link
                   key={item.href}
                   ref={idx === 0 ? firstMenuLinkRef : undefined}
                   href={item.href}
@@ -260,15 +259,15 @@ export function FloatingNavbar({ isHome = true }: { isHome?: boolean }) {
                   className="flex min-h-[44px] items-center rounded-xl px-3 text-[15px] font-medium text-[#181818] hover:bg-[#E6E2DA]/50"
                 >
                   {item.label}
-                </a>
+                </Link>
               ))}
-              <a
+              <Link
                 href="/#faq"
                 onClick={() => setMenuOpen(false)}
                 className="flex min-h-[44px] items-center rounded-xl px-3 text-[15px] font-medium text-[#181818] hover:bg-[#E6E2DA]/50"
               >
                 Pertanyaan Umum
-              </a>
+              </Link>
               <Link
                 href="/redeem"
                 onClick={() => setMenuOpen(false)}
@@ -304,20 +303,20 @@ export function FloatingNavbar({ isHome = true }: { isHome?: boolean }) {
         style={{ paddingBottom: "calc(16px + env(safe-area-inset-bottom))" }}
       >
         <div className="pointer-events-auto flex w-full max-w-[380px] items-center justify-between rounded-full bg-[#F8F7F4]/92 backdrop-blur-xl border border-black/10 px-2 py-1.5 shadow-lg text-[#181818]">
-          <a
+          <Link
             href="/#rute-siap-pakai"
             className="flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 rounded-full text-[11px] font-medium text-[#181818]/85 hover:text-[#14453D] active:bg-black/5"
           >
             <ScheduleGlyph className="w-[18px] h-[18px]" />
             <span>Jadwal</span>
-          </a>
-          <a
+          </Link>
+          <Link
             href="/#fitur"
             className="flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 rounded-full text-[11px] font-medium text-[#181818]/85 hover:text-[#14453D] active:bg-black/5"
           >
             <MapRouteGlyph className="w-[18px] h-[18px]" />
             <span>Peta</span>
-          </a>
+          </Link>
           <Link
             href="/demo"
             aria-label="Buat trip baru di mode coba"
@@ -325,20 +324,20 @@ export function FloatingNavbar({ isHome = true }: { isHome?: boolean }) {
           >
             <PlusGlyph className="w-5 h-5" />
           </Link>
-          <a
+          <Link
             href="/#harga"
             className="flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 rounded-full text-[11px] font-medium text-[#181818]/85 hover:text-[#14453D] active:bg-black/5"
           >
             <SplitBillGlyph className="w-[18px] h-[18px]" />
             <span>Budget</span>
-          </a>
-          <a
+          </Link>
+          <Link
             href="/#faq"
             className="flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 rounded-full text-[11px] font-medium text-[#181818]/85 hover:text-[#14453D] active:bg-black/5"
           >
             <ChecklistGlyph className="w-[18px] h-[18px]" />
             <span>Ceklis</span>
-          </a>
+          </Link>
         </div>
       </nav>
     </>

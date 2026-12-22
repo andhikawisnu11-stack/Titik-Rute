@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { resolveDestinationHub } from "@/lib/data/origin-hubs";
 import {
   BUDGET_FILTER_OPTIONS,
   ROUTE_TEMPLATES,
@@ -10,7 +11,14 @@ import {
   type RouteTemplate,
   type TripStyle,
 } from "@/lib/data/route-templates";
+import {
+  analyzeRouteCorridor,
+  calculateOriginAwareTransportEstimate,
+} from "@/lib/estimator-core";
+import { loadSavedOrigin } from "@/lib/storage/origin-preference";
+import type { TripOrigin } from "@/lib/types/trip";
 import { CompassRouteGlyph } from "./Icons";
+import { OriginSelector } from "./OriginSelector";
 
 interface RouteTemplatesSectionProps {
   availableAssets: Record<string, boolean>;
@@ -25,22 +33,50 @@ function getMonthFromDate(dateStr: string): number | null {
   return month;
 }
 
-function buildTemplateHref(template: RouteTemplate, dateStr: string): string {
+function buildTemplateHref(
+  template: RouteTemplate,
+  dateStr: string,
+  origin: TripOrigin | null
+): string {
   const params = new URLSearchParams();
   params.set("template", template.slug);
   if (dateStr) {
     params.set("date", dateStr);
   }
+  if (origin) {
+    params.set("from", origin.code);
+    params.set("fromName", origin.name);
+    params.set("fromTz", origin.timezone);
+  }
   return `/demo?${params.toString()}`;
+}
+
+function formatCompactRange(minIdr: number, maxIdr: number): string {
+  const fmt = (val: number) => {
+    if (val >= 1000000) {
+      return `${(val / 1000000).toFixed(1).replace(".", ",")} jt`;
+    }
+    return `${Math.round(val / 1000)} rb`;
+  };
+  return `Rp${fmt(minIdr)}–${fmt(maxIdr)}`;
 }
 
 export function RouteTemplatesSection({
   availableAssets,
 }: RouteTemplatesSectionProps) {
+  const [origin, setOrigin] = useState<TripOrigin | null>(null);
   const [queryInput, setQueryInput] = useState("");
   const [styleInput, setStyleInput] = useState<"" | TripStyle>("");
   const [budgetInput, setBudgetInput] = useState<"" | BudgetTier>("");
   const [dateInput, setDateInput] = useState("");
+
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      const saved = loadSavedOrigin();
+      if (saved) setOrigin(saved);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
 
   const [applied, setApplied] = useState({
     query: "",
@@ -106,7 +142,7 @@ export function RouteTemplatesSection({
       className="bg-[#FFFFFF] border-y border-[#E6E2DA] py-14 md:py-20"
     >
       <div className="w-full max-w-[1160px] mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-3">
+        <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4">
           <div>
             <h2
               id="heading-rute-siap-pakai"
@@ -116,13 +152,23 @@ export function RouteTemplatesSection({
               Pilih rute siap pakai
             </h2>
             <p className="mt-2 text-[15px] text-[#6B6B6B] max-w-[540px]">
-              Lima contoh perjalanan lintas WIB, WITA, dan WIT sebagai titik awal. Nominal berupa estimasi referensi yang bisa kamu ubah bebas.
+              Lima contoh perjalanan lintas WIB, WITA, dan WIT sebagai titik awal. Pilih kota asalmu agar estimasi otomatis menyesuaikan rute berangkat.
             </p>
           </div>
-          <p className="text-[13px] font-medium text-[#6B6B6B] tabular-nums shrink-0">
-            Menampilkan {filteredRoutes.length} dari {ROUTE_TEMPLATES.length} rute
-          </p>
+          <div className="w-full md:w-[270px] shrink-0">
+            <OriginSelector
+              id="templates-origin"
+              label="Kota asal (opsional)"
+              value={origin}
+              onChange={setOrigin}
+              mode="local"
+              placeholder="Pilih kota asal..."
+            />
+          </div>
         </div>
+        <p className="mt-3 text-[13px] font-medium text-[#6B6B6B] tabular-nums">
+          Menampilkan {filteredRoutes.length} dari {ROUTE_TEMPLATES.length} rute
+        </p>
 
         {/* Filter bar */}
         <form
@@ -296,7 +342,34 @@ export function RouteTemplatesSection({
           <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 md:gap-6">
             {filteredRoutes.map((route) => {
               const hasImage = Boolean(availableAssets[route.imageSrc]);
-              const href = buildTemplateHref(route, applied.date);
+              const href = buildTemplateHref(route, applied.date, origin);
+
+              const destHub = resolveDestinationHub(route.title);
+              const originEst = origin
+                ? (() => {
+                    const corridor = analyzeRouteCorridor(origin, destHub);
+                    return calculateOriginAwareTransportEstimate({
+                      mode: corridor.recommendedMode,
+                      origin,
+                      destination: destHub,
+                      pax: 1,
+                      roundTrip: true,
+                      fuelType: "pertamax",
+                      efficiencyKmPerLiter: 12,
+                      tollOneWayIdr: 0,
+                    });
+                  })()
+                : null;
+
+              const displayEstimate = originEst
+                ? formatCompactRange(
+                    route.estimateIdrMin + originEst.perPersonMinIdr,
+                    route.estimateIdrMax + originEst.perPersonMaxIdr
+                  )
+                : route.estimateShort;
+              const estimateCaption = origin
+                ? `Termasuk est. berangkat dari ${origin.name}`
+                : "Estimasi lokal di tujuan · belum termasuk tiket berangkat";
 
               return (
                 <article
@@ -358,10 +431,10 @@ export function RouteTemplatesSection({
                     <div className="mt-auto pt-4 border-t border-[#E6E2DA] flex items-end justify-between gap-3">
                       <div>
                         <p className="text-[16px] font-bold text-[#181818] tabular-nums">
-                          {route.estimateShort}
+                          {displayEstimate}
                         </p>
-                        <p className="text-[12px] text-[#6B6B6B]">
-                          Estimasi referensi / org
+                        <p className="text-[11px] text-[#6B6B6B] leading-snug">
+                          {estimateCaption}
                         </p>
                       </div>
 

@@ -3,6 +3,9 @@ import { DemoWorkspaceClient } from "@/components/workspace/DemoWorkspaceClient"
 interface DemoPageProps {
   searchParams: Promise<{
     to?: string;
+    from?: string;
+    fromName?: string;
+    fromTz?: string;
     days?: string;
     pax?: string;
     stay?: string;
@@ -18,6 +21,9 @@ export default async function DemoPage({ searchParams }: DemoPageProps) {
       initialQuery={{
         templateSlug: params.template,
         to: params.to,
+        from: params.from,
+        fromName: params.fromName,
+        fromTz: params.fromTz,
         days: params.days,
         pax: params.pax,
         stay: params.stay,

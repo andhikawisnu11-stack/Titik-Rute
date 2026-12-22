@@ -1,11 +1,24 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { HERO_SLIDES } from "@/lib/data/route-templates";
+import { loadSavedOrigin } from "@/lib/storage/origin-preference";
+import type { TripOrigin } from "@/lib/types/trip";
 import { ArrowRightGlyph, PauseGlyph, PinGlyph, PlayGlyph } from "./Icons";
+import { OriginSelector } from "./OriginSelector";
 
 const SLIDE_INTERVAL_MS = 6500;
+
+function subscribeReducedMotion(callback: () => void) {
+  const mediaQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+  mediaQuery.addEventListener("change", callback);
+  return () => mediaQuery.removeEventListener("change", callback);
+}
+
+function getReducedMotionSnapshot() {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
 
 interface HeroSliderProps {
   availableAssets: Record<string, boolean>;
@@ -17,23 +30,24 @@ export function HeroSlider({ availableAssets }: HeroSliderProps) {
   const [isHovered, setIsHovered] = useState(false);
   const [isFocusInside, setIsFocusInside] = useState(false);
   const [isUserPaused, setIsUserPaused] = useState(false);
-  const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
+  const prefersReducedMotion = useSyncExternalStore(
+    subscribeReducedMotion,
+    getReducedMotionSnapshot,
+    () => false
+  );
 
+  const [origin, setOrigin] = useState<TripOrigin | null>(null);
   const [destination, setDestination] = useState("");
   const [days, setDays] = useState("4");
   const [pax, setPax] = useState("4");
   const [stay, setStay] = useState("mid");
 
   useEffect(() => {
-    const mediaQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
-    setPrefersReducedMotion(mediaQuery.matches);
-
-    const onChange = (event: MediaQueryListEvent) => {
-      setPrefersReducedMotion(event.matches);
-    };
-
-    mediaQuery.addEventListener("change", onChange);
-    return () => mediaQuery.removeEventListener("change", onChange);
+    const frame = window.requestAnimationFrame(() => {
+      const saved = loadSavedOrigin();
+      if (saved) setOrigin(saved);
+    });
+    return () => window.cancelAnimationFrame(frame);
   }, []);
 
   const isPaused = isHovered || isFocusInside || isUserPaused || prefersReducedMotion;
@@ -51,6 +65,11 @@ export function HeroSlider({ availableAssets }: HeroSliderProps) {
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const params = new URLSearchParams();
+    if (origin) {
+      params.set("from", origin.code);
+      params.set("fromName", origin.name);
+      params.set("fromTz", origin.timezone);
+    }
     const chosenDestination = destination.trim() || activeSlide.defaultDestination;
     params.set("to", chosenDestination);
     params.set("days", days);
@@ -62,7 +81,7 @@ export function HeroSlider({ availableAssets }: HeroSliderProps) {
   return (
     <section
       aria-label="Sorotan destinasi Nusantara"
-      className="relative w-full min-h-[620px] md:min-h-[680px] lg:h-[86dvh] lg:max-h-[820px] flex flex-col justify-between overflow-hidden bg-[#232524]"
+      className="relative w-full min-h-[620px] md:min-h-[680px] lg:h-[86dvh] lg:max-h-[820px] flex flex-col justify-between overflow-x-clip bg-[#232524]"
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       onFocus={() => setIsFocusInside(true)}
@@ -242,7 +261,19 @@ export function HeroSlider({ availableAssets }: HeroSliderProps) {
           aria-label="Mulai menyusun perjalanan cepat"
           className="rounded-2xl md:rounded-[20px] bg-[#181818]/45 backdrop-blur-xl border border-white/25 p-3 md:p-2.5 shadow-lg"
         >
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1.35fr_0.85fr_0.85fr_1fr_auto] gap-2 lg:gap-0 lg:items-center">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1.15fr_1.15fr_0.75fr_0.7fr_0.85fr_auto] gap-2 lg:gap-0 lg:items-center">
+            <div className="px-3 py-2 lg:px-4 lg:py-2 lg:border-r lg:border-white/20">
+              <OriginSelector
+                id="hero-from"
+                label="Berangkat dari"
+                value={origin}
+                onChange={setOrigin}
+                mode="local"
+                variant="hero"
+                placeholder="Pilih kota asal..."
+              />
+            </div>
+
             <div className="px-3 py-2 lg:px-4 lg:py-2 lg:border-r lg:border-white/20">
               <label
                 htmlFor="hero-to"

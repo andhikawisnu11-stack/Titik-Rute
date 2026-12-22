@@ -429,8 +429,10 @@ export function ItineraryTab({
       estimateIdr: "",
       notes: "",
       transportMode: "pesawat",
-      originLabel: "Jakarta (CGK)",
-      originTimezone: "Asia/Jakarta",
+      originLabel: trip.origin
+        ? `${trip.origin.name}${trip.origin.nearest_airport_iata ? ` (${trip.origin.nearest_airport_iata})` : ""}`
+        : "",
+      originTimezone: trip.origin?.timezone ?? trip.timezone,
       destinationLabel: trip.destination,
       destinationTimezone: trip.timezone,
       carrierName: "",
@@ -440,9 +442,11 @@ export function ItineraryTab({
   };
 
   useEffect(() => {
-    if (quickAddSignal > 0) {
+    if (quickAddSignal <= 0) return;
+    const frame = window.requestAnimationFrame(() => {
       openAddForm(1);
-    }
+    });
+    return () => window.cancelAnimationFrame(frame);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [quickAddSignal]);
 
@@ -868,7 +872,7 @@ export function ItineraryTab({
                   }}
                   placeholder={
                     formState.category === "transport"
-                      ? "Contoh: Penerbangan Jakarta ke Labuan Bajo"
+                      ? "Contoh: Penerbangan ke tujuan"
                       : "Contoh: Trekking pagi Pulau Padar"
                   }
                   className="mt-1 min-h-[44px] w-full rounded-xl border border-[#E6E2DA] bg-[#F8F7F4] px-3.5 text-[14px] placeholder:text-[#6B6B6B]"

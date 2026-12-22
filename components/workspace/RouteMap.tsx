@@ -43,7 +43,7 @@ export function RouteMap({ items, selectedId, onSelect }: RouteMapProps) {
         zoom: 9,
       });
     } catch {
-      setMapError(true);
+      queueMicrotask(() => setMapError(true));
       return;
     }
 
