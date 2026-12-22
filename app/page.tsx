@@ -14,6 +14,7 @@ import {
 import { RouteTemplatesSection } from "@/components/RouteTemplatesSection";
 import { getAvailablePublicAssets } from "@/lib/assets";
 import { PRICING_PLANS } from "@/lib/config/pricing";
+import { getAllDestinations } from "@/lib/data/destinations";
 import {
   EDITORIAL_PILLARS,
   HERO_SLIDES,
@@ -27,6 +28,9 @@ const ALL_ASSET_PATHS = Array.from(
     ...HERO_SLIDES.map((s) => s.imageSrc),
     ...EDITORIAL_PILLARS.map((p) => p.imageSrc),
     ...ROUTE_TEMPLATES.map((t) => t.imageSrc),
+    ...getAllDestinations()
+      .map((d) => d.hero_image)
+      .filter((img): img is string => Boolean(img)),
   ])
 );
 

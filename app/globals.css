@@ -71,6 +71,15 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* Ken Burns zoom for active hero slide, stopped under reduced motion */
 @keyframes hero-ken-burns {
   from {

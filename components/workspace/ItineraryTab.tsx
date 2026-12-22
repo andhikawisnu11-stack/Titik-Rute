@@ -22,6 +22,8 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useEffect, useMemo, useState } from "react";
+import { findDestinationByKabOrName } from "@/lib/data/destinations";
+import type { CuratedSpot } from "@/lib/data/destinations/types";
 import { formatRupiah } from "@/lib/split-bill";
 import {
   TIMEZONE_OPTIONS,
@@ -42,12 +44,20 @@ import type {
   TripItem,
 } from "@/lib/types/trip";
 import {
+  buildTripItemFromSpot,
+  swapTripItemWithSpot,
+} from "@/lib/workspace-helpers";
+import {
   CloseGlyph,
+  CompassRouteGlyph,
   ExternalGlyph,
   GripGlyph,
+  PinGlyph,
   PlusGlyph,
+  SwapGlyph,
   TrashGlyph,
 } from "../Icons";
+import { SpotDiscoveryPanel } from "./SpotDiscoveryPanel";
 
 const CATEGORY_META: Record<
   ItemCategory,
@@ -97,6 +107,10 @@ function reindexDayItems(items: TripItem[]): TripItem[] {
 interface SortableItemCardProps {
   item: TripItem;
   daysCount: number;
+  swapCandidates: CuratedSpot[];
+  swapOpen: boolean;
+  onToggleSwap: () => void;
+  onSwapWithSpot: (spot: CuratedSpot) => void;
   onEdit: (item: TripItem) => void;
   onDelete: (id: string) => void;
   onMoveDay: (id: string, nextDay: number) => void;
@@ -105,6 +119,10 @@ interface SortableItemCardProps {
 function ItemCardVisual({
   item,
   daysCount,
+  swapCandidates,
+  swapOpen,
+  onToggleSwap,
+  onSwapWithSpot,
   onEdit,
   onDelete,
   onMoveDay,
@@ -119,6 +137,11 @@ function ItemCardVisual({
   const durationText = formatDurationLabel(durationMin);
 
   const isTransport = item.category === "transport" && item.transport;
+  const canSwap =
+    !isOverlay &&
+    item.category !== "transport" &&
+    item.category !== "hotel" &&
+    swapCandidates.length > 0;
   const originTz = isTransport ? item.transport!.originTimezone : item.timezone;
   const destTz = isTransport ? item.transport!.destinationTimezone : item.timezone;
   const shiftLabel = isTransport ? getTimezoneShiftLabel(originTz, destTz) : null;
@@ -228,7 +251,22 @@ function ItemCardVisual({
             </div>
 
             {!isOverlay && (
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {canSwap && (
+                  <button
+                    type="button"
+                    aria-expanded={swapOpen}
+                    onClick={onToggleSwap}
+                    className={`inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg border px-2.5 text-[12px] font-semibold transition-colors ${
+                      swapOpen
+                        ? "border-[#14453D] bg-[#14453D] text-white"
+                        : "border-[#14453D]/30 bg-[#14453D]/[0.06] text-[#14453D] hover:bg-[#14453D] hover:text-white"
+                    }`}
+                  >
+                    <SwapGlyph className="w-3.5 h-3.5" />
+                    <span>Tukar</span>
+                  </button>
+                )}
                 <select
                   aria-label={`Pindahkan ${item.title} ke hari lain`}
                   value={item.dayNumber}
@@ -261,6 +299,47 @@ function ItemCardVisual({
               </div>
             )}
           </div>
+
+          {swapOpen && canSwap && (
+            <div className="mt-3 rounded-xl border border-[#14453D]/30 bg-[#F8F7F4] p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[12px] font-bold text-[#14453D]">
+                  Pilih alternatif spot (1 klik langsung ganti):
+                </p>
+                <button
+                  type="button"
+                  onClick={onToggleSwap}
+                  aria-label="Tutup pilihan tukar spot"
+                  className="text-[11px] font-semibold text-[#6B6B6B] hover:text-[#181818]"
+                >
+                  Tutup
+                </button>
+              </div>
+              <div className="grid grid-cols-1 gap-1.5">
+                {swapCandidates.map((alt) => (
+                  <button
+                    key={alt.id}
+                    type="button"
+                    onClick={() => onSwapWithSpot(alt)}
+                    className="flex items-start justify-between gap-2 rounded-lg border border-[#E6E2DA] bg-[#FFFFFF] px-3 py-2 text-left hover:border-[#14453D] hover:bg-[#14453D]/[0.04] transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-[13px] font-bold text-[#181818] truncate">
+                        {alt.name}
+                      </p>
+                      <p className="text-[11px] text-[#6B6B6B] flex items-center gap-1 mt-0.5">
+                        <PinGlyph className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{alt.area_cluster}</span>
+                      </p>
+                    </div>
+                    <span className="shrink-0 text-[12px] font-bold text-[#14453D] tabular-nums">
+                      {alt.ticket_idr === 0 ? "Gratis" : formatRupiah(alt.ticket_idr)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </article>
@@ -295,6 +374,10 @@ function DayDropContainer({
   dateLabel,
   items,
   daysCount,
+  getSwapCandidates,
+  openSwapItemId,
+  onToggleSwap,
+  onSwapWithSpot,
   onAddItem,
   onEditItem,
   onDeleteItem,
@@ -304,6 +387,10 @@ function DayDropContainer({
   dateLabel: string;
   items: TripItem[];
   daysCount: number;
+  getSwapCandidates: (item: TripItem) => CuratedSpot[];
+  openSwapItemId: string | null;
+  onToggleSwap: (itemId: string) => void;
+  onSwapWithSpot: (itemId: string, spot: CuratedSpot) => void;
   onAddItem: (dayNumber: number) => void;
   onEditItem: (item: TripItem) => void;
   onDeleteItem: (id: string) => void;
@@ -348,7 +435,7 @@ function DayDropContainer({
       >
         {items.length === 0 ? (
           <div className="rounded-xl border border-dashed border-[#181818]/20 bg-[#FFFFFF]/70 px-4 py-7 text-center text-[13px] text-[#6B6B6B]">
-            Belum ada agenda. Seret kartu ke sini atau tekan Tambah agenda.
+            Belum ada agenda. Seret kartu ke sini, tambah dari rekomendasi spot, atau tekan Tambah agenda.
           </div>
         ) : (
           <div className="space-y-3">
@@ -357,6 +444,10 @@ function DayDropContainer({
                 key={item.id}
                 item={item}
                 daysCount={daysCount}
+                swapCandidates={getSwapCandidates(item)}
+                swapOpen={openSwapItemId === item.id}
+                onToggleSwap={() => onToggleSwap(item.id)}
+                onSwapWithSpot={(spot) => onSwapWithSpot(item.id, spot)}
                 onEdit={onEditItem}
                 onDelete={onDeleteItem}
                 onMoveDay={onMoveDay}
@@ -406,6 +497,71 @@ export function ItineraryTab({
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
   const [formState, setFormState] = useState<ItemFormState | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [openSwapItemId, setOpenSwapItemId] = useState<string | null>(null);
+  const [mobileSpotSheetOpen, setMobileSpotSheetOpen] = useState(false);
+
+  const curatedDestination = useMemo(
+    () =>
+      findDestinationByKabOrName(trip.templateSlug || trip.destination) ?? null,
+    [trip.templateSlug, trip.destination]
+  );
+
+  const scheduledTitlesLower = useMemo(
+    () => new Set(trip.items.map((i) => i.title.trim().toLowerCase())),
+    [trip.items]
+  );
+
+  const getSwapCandidates = (item: TripItem): CuratedSpot[] => {
+    if (!curatedDestination) return [];
+    if (item.category === "transport" || item.category === "hotel") return [];
+
+    const currentTitle = item.title.trim().toLowerCase();
+    const currentLoc = item.locationLabel.trim().toLowerCase();
+
+    return curatedDestination.spots
+      .filter((spot) => {
+        const spotLower = spot.name.trim().toLowerCase();
+        if (spotLower === currentTitle) return false;
+        return !scheduledTitlesLower.has(spotLower);
+      })
+      .sort((a, b) => {
+        const aSameCluster =
+          a.area_cluster.trim().toLowerCase() === currentLoc ? 30 : 0;
+        const bSameCluster =
+          b.area_cluster.trim().toLowerCase() === currentLoc ? 30 : 0;
+        const aSameCat =
+          (item.category === "kuliner" && a.category === "kuliner") ||
+          (item.category === "wisata" && a.category !== "kuliner" && a.category !== "oleh_oleh")
+            ? 20
+            : 0;
+        const bSameCat =
+          (item.category === "kuliner" && b.category === "kuliner") ||
+          (item.category === "wisata" && b.category !== "kuliner" && b.category !== "oleh_oleh")
+            ? 20
+            : 0;
+        return bSameCluster + bSameCat - (aSameCluster + aSameCat);
+      })
+      .slice(0, 5);
+  };
+
+  const handleAddSpotToDay = (spot: CuratedSpot, dayNumber: number) => {
+    const newItem = buildTripItemFromSpot({
+      spot,
+      dayNumber,
+      existingItems: trip.items,
+      startDate: trip.startDate,
+      timezone: trip.timezone,
+    });
+    onUpdateItems(reindexDayItems([...trip.items, newItem]));
+  };
+
+  const handleSwapWithSpot = (itemId: string, newSpot: CuratedSpot) => {
+    const next = trip.items.map((item) =>
+      item.id === itemId ? swapTripItemWithSpot(item, newSpot) : item
+    );
+    onUpdateItems(reindexDayItems(next));
+    setOpenSwapItemId(null);
+  };
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -685,18 +841,29 @@ export function ItineraryTab({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <h2 className="text-[20px] font-bold text-[#181818] tracking-[-0.015em]">
-            Timeline perjalanan
+            Jadwal harian searah
           </h2>
           <p className="mt-1 text-[14px] text-[#6B6B6B]">
-            Seret ikon pegangan di sisi kiri kartu untuk mengubah urutan atau pindah hari. Durasi lintas zona WIB, WITA, dan WIT dihitung otomatis.
+            Seret kartu untuk ubah urutan, tekan <strong>Tukar</strong> untuk ganti tempat 1 klik, atau tambah spot dari rekomendasi di samping.
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {curatedDestination && (
+            <button
+              type="button"
+              onClick={() => setMobileSpotSheetOpen(true)}
+              className="lg:hidden inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-full bg-[#14453D] px-4 text-[13px] font-semibold text-white hover:bg-[#0E332D] transition-colors"
+            >
+              <CompassRouteGlyph className="w-4 h-4" />
+              <span>+ Cari Spot di {curatedDestination.name}</span>
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => onUpdateDaysCount(Math.min(14, trip.daysCount + 1))}
-            className="inline-flex min-h-[42px] items-center justify-center rounded-full border border-[#E6E2DA] bg-[#FFFFFF] px-4 text-[13px] font-semibold text-[#181818] hover:border-[#181818]/35 transition-colors"
+            onClick={() => onUpdateDaysCount(Math.min(7, trip.daysCount + 1))}
+            disabled={trip.daysCount >= 7}
+            className="inline-flex min-h-[42px] items-center justify-center rounded-full border border-[#E6E2DA] bg-[#FFFFFF] px-4 text-[13px] font-semibold text-[#181818] hover:border-[#181818]/35 disabled:opacity-40 transition-colors"
           >
             + Tambah hari
           </button>
@@ -722,41 +889,80 @@ export function ItineraryTab({
         </div>
       </div>
 
-      <DndContext
-        sensors={sensors}
-        collisionDetection={closestCorners}
-        onDragStart={handleDragStart}
-        onDragEnd={handleDragEnd}
-      >
-        <div className="space-y-5">
-          {dayBuckets.map((bucket) => (
-            <DayDropContainer
-              key={bucket.dayNumber}
-              dayNumber={bucket.dayNumber}
-              dateLabel={bucket.dateLabel}
-              items={bucket.items}
-              daysCount={trip.daysCount}
-              onAddItem={openAddForm}
-              onEditItem={openEditForm}
-              onDeleteItem={handleDeleteItem}
-              onMoveDay={handleMoveDay}
-            />
-          ))}
-        </div>
+      <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_0.95fr] gap-6 items-start">
+        <DndContext
+          sensors={sensors}
+          collisionDetection={closestCorners}
+          onDragStart={handleDragStart}
+          onDragEnd={handleDragEnd}
+        >
+          <div className="space-y-5 min-w-0">
+            {dayBuckets.map((bucket) => (
+              <DayDropContainer
+                key={bucket.dayNumber}
+                dayNumber={bucket.dayNumber}
+                dateLabel={bucket.dateLabel}
+                items={bucket.items}
+                daysCount={trip.daysCount}
+                getSwapCandidates={getSwapCandidates}
+                openSwapItemId={openSwapItemId}
+                onToggleSwap={(id) =>
+                  setOpenSwapItemId((prev) => (prev === id ? null : id))
+                }
+                onSwapWithSpot={handleSwapWithSpot}
+                onAddItem={openAddForm}
+                onEditItem={openEditForm}
+                onDeleteItem={handleDeleteItem}
+                onMoveDay={handleMoveDay}
+              />
+            ))}
+          </div>
 
-        <DragOverlay>
-          {activeItem ? (
-            <ItemCardVisual
-              item={activeItem}
-              daysCount={trip.daysCount}
-              onEdit={() => {}}
-              onDelete={() => {}}
-              onMoveDay={() => {}}
-              isOverlay
-            />
-          ) : null}
-        </DragOverlay>
-      </DndContext>
+          <DragOverlay>
+            {activeItem ? (
+              <ItemCardVisual
+                item={activeItem}
+                daysCount={trip.daysCount}
+                swapCandidates={[]}
+                swapOpen={false}
+                onToggleSwap={() => {}}
+                onSwapWithSpot={() => {}}
+                onEdit={() => {}}
+                onDelete={() => {}}
+                onMoveDay={() => {}}
+                isOverlay
+              />
+            ) : null}
+          </DragOverlay>
+        </DndContext>
+
+        {/* Desktop sticky Spot Discovery right panel */}
+        <div className="hidden lg:block min-w-0">
+          <SpotDiscoveryPanel
+            destination={curatedDestination}
+            destinationName={trip.destination}
+            daysCount={trip.daysCount}
+            items={trip.items}
+            onAddSpotToDay={handleAddSpotToDay}
+            variant="sidebar"
+          />
+        </div>
+      </div>
+
+      {/* Mobile full-screen Spot Discovery sheet */}
+      {mobileSpotSheetOpen && (
+        <div className="lg:hidden">
+          <SpotDiscoveryPanel
+            destination={curatedDestination}
+            destinationName={trip.destination}
+            daysCount={trip.daysCount}
+            items={trip.items}
+            onAddSpotToDay={handleAddSpotToDay}
+            variant="sheet"
+            onCloseSheet={() => setMobileSpotSheetOpen(false)}
+          />
+        </div>
+      )}
 
       {/* Add / edit modal */}
       {formState && (

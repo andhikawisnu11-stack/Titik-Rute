@@ -4,27 +4,42 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   addTripMemberAction,
+  batchCreateExpensesAction,
   createExpenseAction,
   deleteExpenseAction,
   deleteTripItemAction,
   removeTripMemberAction,
   reorderTripItemsAction,
+  replaceTripItemsAction,
   syncChecklistAction,
   updateTripMetaAction,
   upsertTripItemAction,
 } from "@/app/actions/trip-actions";
+import { findOriginHubByCodeOrName } from "@/lib/data/origin-hubs";
+import {
+  generateSmartTrip,
+  type TripVibe,
+} from "@/lib/itinerary-generator";
+import { getShortTimezone } from "@/lib/timezone";
+import {
+  destinationToTripOrigin,
+  evaluateTransportOptions,
+  type TransportOptionComparison,
+} from "@/lib/trip-budget-engine";
 import type {
+  StayStyle,
+  TransportMode,
   TripDraft,
+  TripExpense,
   TripItem,
   TripOrigin,
   TripStorageCapabilities,
 } from "@/lib/types/trip";
-import { OriginSelector } from "../OriginSelector";
-import { getShortTimezone } from "@/lib/timezone";
+import { applyTransportModeToItems } from "@/lib/workspace-helpers";
+import type { PickerHub } from "../OriginSelector";
 import {
   BrandRouteIcon,
   ChecklistGlyph,
-  CloseGlyph,
   MapRouteGlyph,
   PlusGlyph,
   ScheduleGlyph,
@@ -34,13 +49,31 @@ import { BudgetTab } from "./BudgetTab";
 import { ChecklistTab } from "./ChecklistTab";
 import { ItineraryTab } from "./ItineraryTab";
 import { MapTab } from "./MapTab";
-import { UpgradeModal, type UpgradeReason } from "./UpgradeModal";
+import { SmartTripControlsBar } from "./SmartTripControlsBar";
+import { TripBudgetSummaryCard } from "./TripBudgetSummaryCard";
 import type { WorkspaceTab } from "./TripWorkspace";
+import { UpgradeModal, type UpgradeReason } from "./UpgradeModal";
 
 interface CloudTripClientProps {
   initialDraft: TripDraft;
   tier: "trial" | "trip_pass" | "jelajah_pass";
   maxMembers: number;
+}
+
+function detectInitialMode(draft: TripDraft): TransportMode {
+  const firstTransport = draft.items.find(
+    (item) => item.category === "transport" && item.transport?.mode
+  );
+  if (firstTransport?.transport?.mode) return firstTransport.transport.mode;
+  const origin = draft.origin ?? findOriginHubByCodeOrName("31.71")!;
+  const { originLike: dest } = destinationToTripOrigin(
+    draft.templateSlug || draft.destination
+  );
+  return evaluateTransportOptions({
+    origin,
+    destination: dest,
+    pax: draft.members.length,
+  }).recommendedMode;
 }
 
 export function CloudTripClient({
@@ -53,10 +86,14 @@ export function CloudTripClient({
   const [quickAddSignal, setQuickAddSignal] = useState(0);
   const [syncStatus, setSyncStatus] = useState("Tersinkron ke cloud");
   const [refreshing, setRefreshing] = useState(false);
+  const [regenerating, setRegenerating] = useState(false);
   const [upgradeReason, setUpgradeReason] = useState<UpgradeReason | null>(null);
   const [addingMember, setAddingMember] = useState(false);
   const [newMemberName, setNewMemberName] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [tripVibe, setTripVibe] = useState<TripVibe>("rekomendasi");
+  const [selectedTransportMode, setSelectedTransportMode] =
+    useState<TransportMode>(() => detectInitialMode(initialDraft));
 
   const capabilities: TripStorageCapabilities = useMemo(
     () => ({
@@ -68,6 +105,21 @@ export function CloudTripClient({
     }),
     [maxMembers, tier]
   );
+
+  const resolvedDest = useMemo(
+    () => destinationToTripOrigin(trip.templateSlug || trip.destination),
+    [trip.templateSlug, trip.destination]
+  );
+
+  const effectiveOrigin = useMemo<TripOrigin>(() => {
+    if (trip.origin) return trip.origin;
+    const isJkt =
+      resolvedDest.originLike.code === "31.71" ||
+      trip.destination.toLowerCase().includes("jakarta");
+    return isJkt
+      ? findOriginHubByCodeOrName("32.73")!
+      : findOriginHubByCodeOrName("31.71")!;
+  }, [trip.origin, trip.destination, resolvedDest]);
 
   const refreshFromServer = useCallback(async () => {
     setRefreshing(true);
@@ -101,6 +153,31 @@ export function CloudTripClient({
     };
   }, [refreshFromServer]);
 
+  const persistReplaceItems = async (
+    nextItems: TripItem[],
+    nextDaysCount?: number
+  ) => {
+    await replaceTripItemsAction({
+      tripId: trip.id,
+      daysCount: nextDaysCount,
+      items: nextItems.map((i) => ({
+        dayNumber: i.dayNumber,
+        sortOrder: i.sortOrder,
+        title: i.title,
+        category: i.category,
+        startUtcIso: i.startUtcIso,
+        endUtcIso: i.endUtcIso,
+        timezone: i.timezone,
+        locationLabel: i.locationLabel,
+        lat: i.lat,
+        lng: i.lng,
+        estimateIdr: i.estimateIdr,
+        notes: i.notes,
+        transport: i.transport,
+      })),
+    });
+  };
+
   const handleUpdateItems = async (nextItems: TripItem[]) => {
     const prevItems = trip.items;
     setTrip((prev) => ({ ...prev, items: nextItems }));
@@ -108,10 +185,9 @@ export function CloudTripClient({
     setErrorMsg(null);
 
     try {
-      // Detect pure reorder/move vs add/edit/delete
       if (nextItems.length === prevItems.length) {
         const prevMap = new Map(prevItems.map((i) => [i.id, i]));
-        const changedContent = nextItems.find((item) => {
+        const changedItems = nextItems.filter((item) => {
           const old = prevMap.get(item.id);
           return (
             !old ||
@@ -120,11 +196,12 @@ export function CloudTripClient({
             old.endUtcIso !== item.endUtcIso ||
             old.notes !== item.notes ||
             old.category !== item.category ||
-            old.estimateIdr !== item.estimateIdr
+            old.estimateIdr !== item.estimateIdr ||
+            old.locationLabel !== item.locationLabel
           );
         });
 
-        if (!changedContent) {
+        if (changedItems.length === 0) {
           const uuidUpdates = nextItems
             .filter((i) => /^[0-9a-f-]{36}$/i.test(i.id))
             .map((i) => ({
@@ -133,29 +210,39 @@ export function CloudTripClient({
               sortOrder: i.sortOrder,
             }));
           if (uuidUpdates.length > 0) {
-            await reorderTripItemsAction({ tripId: trip.id, updates: uuidUpdates });
+            await reorderTripItemsAction({
+              tripId: trip.id,
+              updates: uuidUpdates,
+            });
           }
           setSyncStatus("Tersinkron ke cloud");
           return;
         }
 
-        await upsertTripItemAction({
-          tripId: trip.id,
-          itemId: /^[0-9a-f-]{36}$/i.test(changedContent.id)
-            ? changedContent.id
-            : undefined,
-          dayNumber: changedContent.dayNumber,
-          sortOrder: changedContent.sortOrder,
-          title: changedContent.title,
-          category: changedContent.category,
-          startUtcIso: changedContent.startUtcIso,
-          endUtcIso: changedContent.endUtcIso,
-          timezone: changedContent.timezone,
-          locationLabel: changedContent.locationLabel,
-          estimateIdr: changedContent.estimateIdr,
-          notes: changedContent.notes,
-          transport: changedContent.transport,
-        });
+        if (changedItems.length === 1) {
+          const changed = changedItems[0];
+          await upsertTripItemAction({
+            tripId: trip.id,
+            itemId: /^[0-9a-f-]{36}$/i.test(changed.id)
+              ? changed.id
+              : undefined,
+            dayNumber: changed.dayNumber,
+            sortOrder: changed.sortOrder,
+            title: changed.title,
+            category: changed.category,
+            startUtcIso: changed.startUtcIso,
+            endUtcIso: changed.endUtcIso,
+            timezone: changed.timezone,
+            locationLabel: changed.locationLabel,
+            lat: changed.lat,
+            lng: changed.lng,
+            estimateIdr: changed.estimateIdr,
+            notes: changed.notes,
+            transport: changed.transport,
+          });
+        } else {
+          await persistReplaceItems(nextItems);
+        }
       } else if (nextItems.length < prevItems.length) {
         const nextIds = new Set(nextItems.map((i) => i.id));
         const removed = prevItems.find((i) => !nextIds.has(i.id));
@@ -176,6 +263,8 @@ export function CloudTripClient({
             endUtcIso: added.endUtcIso,
             timezone: added.timezone,
             locationLabel: added.locationLabel,
+            lat: added.lat,
+            lng: added.lng,
             estimateIdr: added.estimateIdr,
             notes: added.notes,
             transport: added.transport,
@@ -192,14 +281,139 @@ export function CloudTripClient({
     }
   };
 
-  const handleUpdateDaysCount = async (daysCount: number) => {
-    setTrip((prev) => ({ ...prev, daysCount }));
+  const handleRegenerateCloud = async (overrides?: {
+    origin?: TripOrigin;
+    destination?: string | TripOrigin;
+    destinationSlug?: string;
+    days?: number;
+    vibe?: TripVibe;
+  }) => {
+    const prevTrip = trip;
+    const nextOrigin = overrides?.origin ?? effectiveOrigin;
+    const nextDestArg =
+      overrides?.destination ?? trip.templateSlug ?? trip.destination;
+    const nextDays = overrides?.days ?? trip.daysCount;
+    const nextVibe = overrides?.vibe ?? tripVibe;
+
+    setRegenerating(true);
+    setErrorMsg(null);
+    setSyncStatus("Menyusun & menyimpan ke cloud...");
+
     try {
-      await updateTripMetaAction({ tripId: trip.id, daysCount });
-      setSyncStatus("Tersinkron ke cloud");
+      const smart = generateSmartTrip({
+        origin: nextOrigin,
+        destination: nextDestArg,
+        days: nextDays,
+        pax: trip.members.length,
+        stayStyle: trip.stayStyle,
+        tripVibe: nextVibe,
+        startDate: trip.startDate,
+        season: trip.season,
+      });
+
+      setSelectedTransportMode(smart.transportMode);
+      const destName = smart.curatedDestination?.name ?? smart.destination.name;
+      const nextTitle =
+        overrides?.destination !== undefined
+          ? `Liburan ${destName}`
+          : trip.title;
+
+      setTrip((prev) => ({
+        ...prev,
+        title: nextTitle,
+        destination: destName,
+        templateSlug:
+          smart.curatedDestination?.slug ?? overrides?.destinationSlug,
+        origin: nextOrigin,
+        daysCount: smart.days,
+        timezone: smart.destination.timezone,
+        costTier: smart.curatedDestination?.cost_tier ?? prev.costTier,
+        fuelRegion: nextOrigin.fuel_region_key,
+        items: smart.items,
+      }));
+
+      await updateTripMetaAction({
+        tripId: trip.id,
+        title: nextTitle,
+        destination: destName,
+        timezone: smart.destination.timezone,
+        daysCount: smart.days,
+        costTier: smart.curatedDestination?.cost_tier ?? trip.costTier,
+        fuelRegion: nextOrigin.fuel_region_key,
+        origin: nextOrigin,
+      });
+      await persistReplaceItems(smart.items, smart.days);
+      await refreshFromServer();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Gagal mengubah jumlah hari.");
+      setTrip(prevTrip);
+      setErrorMsg(
+        err instanceof Error ? err.message : "Gagal menyusun ulang jadwal."
+      );
+      setSyncStatus("Gagal menyinkronkan");
+    } finally {
+      setRegenerating(false);
     }
+  };
+
+  const handleSelectTransportMode = async (
+    mode: TransportMode,
+    option: TransportOptionComparison
+  ) => {
+    setSelectedTransportMode(mode);
+    const updatedItems = applyTransportModeToItems({
+      items: trip.items,
+      origin: effectiveOrigin,
+      destination: resolvedDest.originLike,
+      startDate: trip.startDate,
+      daysCount: trip.daysCount,
+      mode,
+      option,
+    });
+    const prevItems = trip.items;
+    setTrip((prev) => ({ ...prev, items: updatedItems }));
+    setSyncStatus("Menyimpan moda transport...");
+    try {
+      await persistReplaceItems(updatedItems);
+      await refreshFromServer();
+    } catch (err) {
+      setTrip((prev) => ({ ...prev, items: prevItems }));
+      setErrorMsg(
+        err instanceof Error ? err.message : "Gagal mengubah moda transport."
+      );
+    }
+  };
+
+  const handleCopyBudgetToSplitBill = async (expenses: TripExpense[]) => {
+    const validMembers = trip.members.filter((m) =>
+      /^[0-9a-f-]{36}$/i.test(m.id)
+    );
+    if (validMembers.length === 0) return;
+
+    const payerId = validMembers[0].id;
+    const participantIds = validMembers.map((m) => m.id);
+    setSyncStatus("Menyalin 6 pos ke Split Bill...");
+    try {
+      await batchCreateExpensesAction({
+        tripId: trip.id,
+        expenses: expenses.map((e) => ({
+          title: e.title,
+          category: e.category,
+          payerMemberId: payerId,
+          amountIdr: e.amountIdr,
+          participantIds,
+          isEstimateLocked: true,
+        })),
+      });
+      await refreshFromServer();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Gagal menyalin estimasi ke Split Bill."
+      );
+    }
+  };
+
+  const handleUpdateDaysCount = async (daysCount: number) => {
+    await handleRegenerateCloud({ days: Math.max(1, Math.min(7, daysCount)) });
   };
 
   const handleUpdateTrip = async (updater: (prev: TripDraft) => TripDraft) => {
@@ -266,7 +480,9 @@ export function CloudTripClient({
     }
   };
 
-  const handleConfirmAddMember = async (event: React.FormEvent<HTMLFormElement>) => {
+  const handleConfirmAddMember = async (
+    event: React.FormEvent<HTMLFormElement>
+  ) => {
     event.preventDefault();
     const name = newMemberName.trim();
     if (!name) return;
@@ -277,7 +493,9 @@ export function CloudTripClient({
       setNewMemberName("");
       await refreshFromServer();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Gagal menambah anggota.");
+      setErrorMsg(
+        err instanceof Error ? err.message : "Gagal menambah anggota."
+      );
     }
   };
 
@@ -287,21 +505,38 @@ export function CloudTripClient({
       await removeTripMemberAction({ tripId: trip.id, memberId });
       await refreshFromServer();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Gagal menghapus anggota.");
+      setErrorMsg(
+        err instanceof Error ? err.message : "Gagal menghapus anggota."
+      );
     }
   };
 
   const tabMeta = [
-    { id: "itinerary" as const, label: "Itinerary", short: "Jadwal", Icon: ScheduleGlyph },
-    { id: "budget" as const, label: "Estimasi & Budget", short: "Budget", Icon: SplitBillGlyph },
+    {
+      id: "itinerary" as const,
+      label: "Jadwal & Spot",
+      short: "Jadwal",
+      Icon: ScheduleGlyph,
+    },
+    {
+      id: "budget" as const,
+      label: "Split Bill & Rincian",
+      short: "Budget",
+      Icon: SplitBillGlyph,
+    },
     { id: "map" as const, label: "Peta", short: "Peta", Icon: MapRouteGlyph },
-    { id: "checklist" as const, label: "Ceklis", short: "Ceklis", Icon: ChecklistGlyph },
+    {
+      id: "checklist" as const,
+      label: "Ceklis",
+      short: "Ceklis",
+      Icon: ChecklistGlyph,
+    },
   ];
 
   return (
     <div className="min-h-screen bg-[#F8F7F4] text-[#181818]">
       <header className="sticky top-0 z-40 bg-[#F8F7F4]/92 backdrop-blur-xl border-b border-[#E6E2DA]">
-        <div className="w-full max-w-[1180px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+        <div className="w-full max-w-[1220px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <Link
               href="/dashboard"
@@ -310,11 +545,14 @@ export function CloudTripClient({
               <BrandRouteIcon className="w-5 h-5" />
               <span className="hidden sm:inline">Dashboard</span>
             </Link>
-            <span aria-hidden="true" className="h-4 w-px bg-[#E6E2DA] shrink-0" />
+            <span
+              aria-hidden="true"
+              className="h-4 w-px bg-[#E6E2DA] shrink-0"
+            />
             <div className="min-w-0">
               <p className="text-[14px] font-bold truncate">{trip.title}</p>
               <p className="text-[11px] text-[#6B6B6B] tabular-nums truncate">
-                {trip.daysCount}H{Math.max(1, trip.daysCount - 1)}M ·{" "}
+                {trip.daysCount}H{Math.max(0, trip.daysCount - 1)}M ·{" "}
                 {getShortTimezone(trip.timezone)} · {syncStatus}
               </p>
             </div>
@@ -351,7 +589,7 @@ export function CloudTripClient({
 
       <main
         id="konten-utama"
-        className="w-full max-w-[1180px] mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-28 md:pb-16 space-y-6"
+        className="w-full max-w-[1220px] mx-auto px-4 sm:px-6 lg:px-8 pt-5 pb-32 md:pb-16 space-y-5"
       >
         {errorMsg && (
           <div className="rounded-xl border border-[#B14D31]/30 bg-white px-4 py-3 text-[13px] font-medium text-[#B14D31]">
@@ -359,73 +597,53 @@ export function CloudTripClient({
           </div>
         )}
 
-        <section className="rounded-2xl bg-[#FFFFFF] border border-[#E6E2DA] p-5 space-y-4">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div>
-              <h1 className="text-[24px] sm:text-[28px] font-extrabold tracking-[-0.025em]">
-                {trip.title}
-              </h1>
-              <p className="mt-1 text-[13px] text-[#6B6B6B] tabular-nums">
-                Paket {tier.replace("_", " ")} · {trip.members.length}/{maxMembers} anggota
-              </p>
-            </div>
-            <div className="w-full lg:w-[270px] shrink-0">
-              <OriginSelector
-                id="cloud-origin"
-                mode="origin"
-                label="Berangkat dari"
-                value={trip.origin ?? null}
-                onChange={(nextOrigin: TripOrigin | null) =>
-                  void handleUpdateTrip((prev) => ({
-                    ...prev,
-                    origin: nextOrigin,
-                    fuelRegion: nextOrigin?.fuel_region_key ?? prev.fuelRegion,
-                  }))
-                }
-                enableRemoteSearch={true}
-                showSubBadge
-                align="right"
-                placeholder="Pilih kota asal..."
-              />
-            </div>
-          </div>
-
-          <div className="pt-3 border-t border-[#E6E2DA] flex flex-wrap items-center gap-2">
-            {trip.members.map((member) => (
-              <span
-                key={member.id}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-[#F8F7F4] border border-[#E6E2DA] pl-3 pr-2 text-[13px] font-medium"
-              >
-                <span>{member.name}</span>
-                {member.role !== "owner" && (
-                  <button
-                    type="button"
-                    onClick={() => void handleRemoveMember(member.id)}
-                    aria-label={`Hapus ${member.name}`}
-                    className="inline-flex h-5 w-5 items-center justify-center rounded-full text-[#6B6B6B] hover:bg-[#E6E2DA]"
-                  >
-                    <CloseGlyph className="w-3 h-3" />
-                  </button>
-                )}
-              </span>
-            ))}
-
-            <button
-              type="button"
-              onClick={() => {
-                if (trip.members.length >= maxMembers) {
-                  setUpgradeReason("member-limit");
-                } else {
-                  setAddingMember(true);
-                }
-              }}
-              className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-dashed border-[#14453D] px-3.5 text-[13px] font-semibold text-[#14453D]"
-            >
-              <PlusGlyph className="w-3.5 h-3.5" />
-              <span>Anggota</span>
-            </button>
-          </div>
-        </section>
+        <SmartTripControlsBar
+          trip={trip}
+          destinationHub={resolvedDest.originLike}
+          tripVibe={tripVibe}
+          enableRemoteSearch={true}
+          canEditTitle={false}
+          isRegenerating={regenerating}
+          subtitleText={`Paket ${tier.replace("_", " ")} · ${trip.members.length}/${maxMembers} anggota · Tersimpan di cloud`}
+          onChangeOrigin={(nextOrigin) => {
+            if (!nextOrigin) {
+              void handleUpdateTrip((prev) => ({ ...prev, origin: null }));
+              return;
+            }
+            void handleUpdateTrip((prev) => ({
+              ...prev,
+              origin: nextOrigin,
+              fuelRegion: nextOrigin.fuel_region_key,
+            }));
+          }}
+          onChangeDestination={(picked: PickerHub) => {
+            void handleRegenerateCloud({
+              destination: picked.curatedSlug ?? picked,
+              destinationSlug: picked.curatedSlug,
+            });
+          }}
+          onSwapRoute={() => {
+            if (!trip.origin) return;
+            void handleRegenerateCloud({
+              origin: resolvedDest.originLike,
+              destination: trip.origin,
+            });
+          }}
+          onChangeDays={(days) => void handleUpdateDaysCount(days)}
+          onChangeVibe={(nextVibe) => {
+            setTripVibe(nextVibe);
+            void handleRegenerateCloud({ vibe: nextVibe });
+          }}
+          onRegenerateTrip={() => void handleRegenerateCloud()}
+          onOpenAddMember={() => {
+            if (trip.members.length >= maxMembers) {
+              setUpgradeReason("member-limit");
+            } else {
+              setAddingMember(true);
+            }
+          }}
+          onRemoveMember={(memberId) => void handleRemoveMember(memberId)}
+        />
 
         {addingMember && (
           <form
@@ -455,6 +673,21 @@ export function CloudTripClient({
             </button>
           </form>
         )}
+
+        <TripBudgetSummaryCard
+          trip={trip}
+          selectedTransportMode={selectedTransportMode}
+          onSelectTransportMode={(mode, opt) =>
+            void handleSelectTransportMode(mode, opt)
+          }
+          onChangeStayStyle={(stayStyle: StayStyle) =>
+            void handleUpdateTrip((prev) => ({ ...prev, stayStyle }))
+          }
+          onCopyToSplitBill={(expenses) =>
+            void handleCopyBudgetToSplitBill(expenses)
+          }
+          onJumpToSplitBill={() => setActiveTab("budget")}
+        />
 
         <div
           role="tablist"
@@ -553,7 +786,7 @@ export function CloudTripClient({
               setActiveTab("itinerary");
               setQuickAddSignal((n) => n + 1);
             }}
-            className="mx-1 inline-flex h-[48px] w-[48px] items-center justify-center rounded-full bg-[#14453D] text-white"
+            className="mx-1 inline-flex h-[48px] w-[48px] shrink-0 items-center justify-center rounded-full bg-[#14453D] text-white"
           >
             <PlusGlyph className="w-5 h-5" />
           </button>

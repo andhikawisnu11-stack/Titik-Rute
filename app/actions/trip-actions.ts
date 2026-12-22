@@ -78,6 +78,8 @@ export async function createCloudTripAction(input: {
 export async function updateTripMetaAction(input: {
   tripId: string;
   title?: string;
+  destination?: string;
+  timezone?: string;
   daysCount?: number;
   stayStyle?: string;
   season?: string;
@@ -89,6 +91,8 @@ export async function updateTripMetaAction(input: {
     .object({
       tripId: z.string().uuid(),
       title: z.string().trim().min(1).max(120).optional(),
+      destination: z.string().trim().min(1).max(120).optional(),
+      timezone: ianaTzSchema.optional(),
       daysCount: z.number().int().min(1).max(30).optional(),
       stayStyle: stayStyleSchema.optional(),
       season: seasonSchema.optional(),
@@ -103,16 +107,20 @@ export async function updateTripMetaAction(input: {
   await sql.query(
     `UPDATE trips
         SET title = COALESCE($2, title),
-            days_count = COALESCE($3, days_count),
-            stay_style = COALESCE($4, stay_style),
-            season = COALESCE($5, season),
-            cost_tier = COALESCE($6, cost_tier),
-            fuel_region = COALESCE($7, fuel_region),
+            destination = COALESCE($3, destination),
+            timezone = COALESCE($4, timezone),
+            days_count = COALESCE($5, days_count),
+            stay_style = COALESCE($6, stay_style),
+            season = COALESCE($7, season),
+            cost_tier = COALESCE($8, cost_tier),
+            fuel_region = COALESCE($9, fuel_region),
             updated_at = NOW()
       WHERE id = $1`,
     [
       parsed.tripId,
       parsed.title ?? null,
+      parsed.destination ?? null,
+      parsed.timezone ?? null,
       parsed.daysCount ?? null,
       parsed.stayStyle ?? null,
       parsed.season ?? null,
@@ -231,14 +239,20 @@ export async function upsertTripItemAction(input: {
   endUtcIso: string;
   timezone: string;
   locationLabel: string;
+  lat?: number;
+  lng?: number;
   estimateIdr?: number;
   notes?: string;
   transport?: {
     mode: string;
     originLabel: string;
     originTimezone: string;
+    originLat?: number;
+    originLng?: number;
     destinationLabel: string;
     destinationTimezone: string;
+    destinationLat?: number;
+    destinationLng?: number;
     carrierName?: string;
     seatInfo?: string;
     bookingRef?: string;
@@ -257,6 +271,8 @@ export async function upsertTripItemAction(input: {
       endUtcIso: z.string(),
       timezone: ianaTzSchema,
       locationLabel: z.string().max(160),
+      lat: z.number().optional(),
+      lng: z.number().optional(),
       estimateIdr: z.number().int().min(0).optional(),
       notes: z.string().max(500).optional(),
       transport: z
@@ -264,8 +280,12 @@ export async function upsertTripItemAction(input: {
           mode: transportModeSchema,
           originLabel: z.string().max(120),
           originTimezone: ianaTzSchema,
+          originLat: z.number().optional(),
+          originLng: z.number().optional(),
           destinationLabel: z.string().max(120),
           destinationTimezone: ianaTzSchema,
+          destinationLat: z.number().optional(),
+          destinationLng: z.number().optional(),
           carrierName: z.string().max(120).optional(),
           seatInfo: z.string().max(80).optional(),
           bookingRef: z.string().max(60).optional(),
@@ -284,7 +304,8 @@ export async function upsertTripItemAction(input: {
         `UPDATE trip_items
             SET day_number = $3, sort_order = $4, title = $5, category = $6,
                 start_utc = $7, end_utc = $8, timezone = $9, location_label = $10,
-                estimate_idr = $11, notes = $12, updated_at = NOW()
+                lat = COALESCE($11, lat), lng = COALESCE($12, lng),
+                estimate_idr = $13, notes = $14, updated_at = NOW()
           WHERE id = $1 AND trip_id = $2`,
         [
           itemId,
@@ -297,6 +318,8 @@ export async function upsertTripItemAction(input: {
           parsed.endUtcIso,
           parsed.timezone,
           parsed.locationLabel,
+          parsed.lat ?? null,
+          parsed.lng ?? null,
           parsed.estimateIdr ?? null,
           parsed.notes ?? null,
         ]
@@ -305,8 +328,8 @@ export async function upsertTripItemAction(input: {
       const res = await client.query<{ id: string }>(
         `INSERT INTO trip_items (
           trip_id, day_number, sort_order, title, category, start_utc, end_utc,
-          timezone, location_label, estimate_idr, notes
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+          timezone, location_label, lat, lng, estimate_idr, notes
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
         RETURNING id`,
         [
           parsed.tripId,
@@ -318,6 +341,8 @@ export async function upsertTripItemAction(input: {
           parsed.endUtcIso,
           parsed.timezone,
           parsed.locationLabel,
+          parsed.lat ?? null,
+          parsed.lng ?? null,
           parsed.estimateIdr ?? null,
           parsed.notes ?? null,
         ]
@@ -329,16 +354,20 @@ export async function upsertTripItemAction(input: {
       const t = parsed.transport;
       await client.query(
         `INSERT INTO transport_legs (
-          trip_item_id, mode, origin_label, origin_timezone,
-          destination_label, destination_timezone,
+          trip_item_id, mode, origin_label, origin_timezone, origin_lat, origin_lng,
+          destination_label, destination_timezone, destination_lat, destination_lng,
           carrier_name, seat_info, booking_ref, official_url
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
         ON CONFLICT (trip_item_id) DO UPDATE SET
           mode = EXCLUDED.mode,
           origin_label = EXCLUDED.origin_label,
           origin_timezone = EXCLUDED.origin_timezone,
+          origin_lat = EXCLUDED.origin_lat,
+          origin_lng = EXCLUDED.origin_lng,
           destination_label = EXCLUDED.destination_label,
           destination_timezone = EXCLUDED.destination_timezone,
+          destination_lat = EXCLUDED.destination_lat,
+          destination_lng = EXCLUDED.destination_lng,
           carrier_name = EXCLUDED.carrier_name,
           seat_info = EXCLUDED.seat_info,
           booking_ref = EXCLUDED.booking_ref,
@@ -348,8 +377,12 @@ export async function upsertTripItemAction(input: {
           t.mode,
           t.originLabel,
           t.originTimezone,
+          t.originLat ?? null,
+          t.originLng ?? null,
           t.destinationLabel,
           t.destinationTimezone,
+          t.destinationLat ?? null,
+          t.destinationLng ?? null,
           t.carrierName ?? null,
           t.seatInfo ?? null,
           t.bookingRef ?? null,
@@ -370,6 +403,152 @@ export async function upsertTripItemAction(input: {
 
   revalidatePath(`/trip/${parsed.tripId}`);
   return { ok: true as const, itemId: savedId };
+}
+
+export async function replaceTripItemsAction(input: {
+  tripId: string;
+  daysCount?: number;
+  items: {
+    dayNumber: number;
+    sortOrder: number;
+    title: string;
+    category: string;
+    startUtcIso: string;
+    endUtcIso: string;
+    timezone: string;
+    locationLabel: string;
+    lat?: number;
+    lng?: number;
+    estimateIdr?: number;
+    notes?: string;
+    transport?: {
+      mode: string;
+      originLabel: string;
+      originTimezone: string;
+      originLat?: number;
+      originLng?: number;
+      destinationLabel: string;
+      destinationTimezone: string;
+      destinationLat?: number;
+      destinationLng?: number;
+      carrierName?: string;
+      seatInfo?: string;
+      bookingRef?: string;
+      officialUrl?: string;
+    };
+  }[];
+}) {
+  const parsed = z
+    .object({
+      tripId: z.string().uuid(),
+      daysCount: z.number().int().min(1).max(30).optional(),
+      items: z.array(
+        z.object({
+          dayNumber: z.number().int().min(1).max(30),
+          sortOrder: z.number().int().min(0),
+          title: z.string().trim().min(1).max(160),
+          category: itemCategorySchema,
+          startUtcIso: z.string(),
+          endUtcIso: z.string(),
+          timezone: ianaTzSchema,
+          locationLabel: z.string().max(160),
+          lat: z.number().optional(),
+          lng: z.number().optional(),
+          estimateIdr: z.number().int().min(0).optional(),
+          notes: z.string().max(500).optional(),
+          transport: z
+            .object({
+              mode: transportModeSchema,
+              originLabel: z.string().max(120),
+              originTimezone: ianaTzSchema,
+              originLat: z.number().optional(),
+              originLng: z.number().optional(),
+              destinationLabel: z.string().max(120),
+              destinationTimezone: ianaTzSchema,
+              destinationLat: z.number().optional(),
+              destinationLng: z.number().optional(),
+              carrierName: z.string().max(120).optional(),
+              seatInfo: z.string().max(80).optional(),
+              bookingRef: z.string().max(60).optional(),
+              officialUrl: z.string().max(300).optional(),
+            })
+            .optional(),
+        })
+      ),
+    })
+    .parse(input);
+
+  await requireTripAccess(parsed.tripId, ["owner", "editor"]);
+
+  await withTransaction(async (client) => {
+    await client.query(`DELETE FROM trip_items WHERE trip_id = $1`, [
+      parsed.tripId,
+    ]);
+    for (const item of parsed.items) {
+      const res = await client.query<{ id: string }>(
+        `INSERT INTO trip_items (
+          trip_id, day_number, sort_order, title, category, start_utc, end_utc,
+          timezone, location_label, lat, lng, estimate_idr, notes
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+        RETURNING id`,
+        [
+          parsed.tripId,
+          item.dayNumber,
+          item.sortOrder,
+          item.title,
+          item.category,
+          item.startUtcIso,
+          item.endUtcIso,
+          item.timezone,
+          item.locationLabel,
+          item.lat ?? null,
+          item.lng ?? null,
+          item.estimateIdr ?? null,
+          item.notes ?? null,
+        ]
+      );
+      if (item.category === "transport" && item.transport) {
+        const t = item.transport;
+        await client.query(
+          `INSERT INTO transport_legs (
+            trip_item_id, mode, origin_label, origin_timezone, origin_lat, origin_lng,
+            destination_label, destination_timezone, destination_lat, destination_lng,
+            carrier_name, seat_info, booking_ref, official_url
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+          [
+            res.rows[0].id,
+            t.mode,
+            t.originLabel,
+            t.originTimezone,
+            t.originLat ?? null,
+            t.originLng ?? null,
+            t.destinationLabel,
+            t.destinationTimezone,
+            t.destinationLat ?? null,
+            t.destinationLng ?? null,
+            t.carrierName ?? null,
+            t.seatInfo ?? null,
+            t.bookingRef ?? null,
+            t.officialUrl ?? null,
+          ]
+        );
+      }
+    }
+
+    if (parsed.daysCount !== undefined) {
+      await client.query(
+        `UPDATE trips SET days_count = $2, updated_at = NOW() WHERE id = $1`,
+        [parsed.tripId, parsed.daysCount]
+      );
+    } else {
+      await client.query(`UPDATE trips SET updated_at = NOW() WHERE id = $1`, [
+        parsed.tripId,
+      ]);
+    }
+  });
+
+  revalidatePath(`/trip/${parsed.tripId}`);
+  return { ok: true as const };
 }
 
 export async function reorderTripItemsAction(input: unknown) {
@@ -481,6 +660,76 @@ export async function createExpenseAction(input: {
 
   revalidatePath(`/trip/${parsed.tripId}`);
   return { ok: true as const, expenseId };
+}
+
+export async function batchCreateExpensesAction(input: {
+  tripId: string;
+  expenses: {
+    title: string;
+    category: string;
+    payerMemberId: string;
+    amountIdr: number;
+    participantIds: string[];
+    isEstimateLocked?: boolean;
+  }[];
+}) {
+  const parsed = z
+    .object({
+      tripId: z.string().uuid(),
+      expenses: z.array(
+        z.object({
+          title: z.string().trim().min(1).max(160),
+          category: z.enum([
+            "wisata",
+            "kuliner",
+            "hotel",
+            "transport",
+            "bebas",
+            "umum",
+          ]),
+          payerMemberId: z.string().uuid(),
+          amountIdr: z.number().int().positive(),
+          participantIds: z.array(z.string().uuid()).min(1),
+          isEstimateLocked: z.boolean().optional(),
+        })
+      ),
+    })
+    .parse(input);
+
+  await requireTripAccess(parsed.tripId, ["owner", "editor"]);
+
+  await withTransaction(async (client) => {
+    for (const exp of parsed.expenses) {
+      const effectiveSplits = computeEqualSplits(
+        exp.amountIdr,
+        exp.participantIds
+      );
+      const res = await client.query<{ id: string }>(
+        `INSERT INTO expenses (
+          trip_id, title, category, payer_member_id, amount_idr, split_mode, is_estimate_locked
+        ) VALUES ($1,$2,$3,$4,$5,'equal',$6)
+        RETURNING id`,
+        [
+          parsed.tripId,
+          exp.title,
+          exp.category,
+          exp.payerMemberId,
+          exp.amountIdr,
+          Boolean(exp.isEstimateLocked),
+        ]
+      );
+      for (const s of effectiveSplits) {
+        await client.query(
+          `INSERT INTO expense_splits (expense_id, member_id, amount_idr)
+           VALUES ($1, $2, $3)`,
+          [res.rows[0].id, s.memberId, s.amountIdr]
+        );
+      }
+    }
+  });
+
+  revalidatePath(`/trip/${parsed.tripId}`);
+  return { ok: true as const };
 }
 
 export async function deleteExpenseAction(input: {

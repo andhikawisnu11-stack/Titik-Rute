@@ -9,6 +9,11 @@ import {
   type ReactNode,
 } from "react";
 import {
+  getAllDestinations,
+  searchDestinations,
+  type CuratedDestination,
+} from "@/lib/data/destinations";
+import {
   ORIGIN_HUBS,
   findNearestOriginHub,
   getPopularOriginHubs,
@@ -25,12 +30,18 @@ import { getShortTimezone } from "@/lib/timezone";
 import type { FuelRegionKey, IanaTimezone, TripOrigin } from "@/lib/types/trip";
 import {
   CloseGlyph,
+  CompassRouteGlyph,
   GpsTargetGlyph,
   PinGlyph,
   PlaneGlyph,
   SearchGlyph,
   TrainGlyph,
 } from "./Icons";
+
+export interface PickerHub extends OriginHub {
+  curatedSlug?: string;
+  spotCount?: number;
+}
 
 export interface LocationPickerProps {
   mode?: "origin" | "destination";
@@ -48,9 +59,28 @@ export interface LocationPickerProps {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   /** Called immediately after a user picks an item (not on clear). */
-  onPick?: (location: OriginHub) => void;
+  onPick?: (location: PickerHub) => void;
   /** Optional compact helper shown when value is selected (e.g. airport code / TZ). */
   showSubBadge?: boolean;
+}
+
+function curatedToPickerHub(dest: CuratedDestination): PickerHub {
+  return {
+    code: dest.kab_code,
+    name: dest.name,
+    province: dest.province,
+    island_group: dest.island_group,
+    lat: dest.lat,
+    lng: dest.lng,
+    timezone: dest.timezone,
+    fuel_region_key: dest.fuel_region_key,
+    nearest_airport_iata: dest.nearest_airport_iata,
+    nearest_station_name: dest.nearest_station_name,
+    aliases: dest.aliases,
+    is_popular: true,
+    curatedSlug: dest.slug,
+    spotCount: dest.spots.length,
+  };
 }
 
 function guessFuelRegion(tz: IanaTimezone): FuelRegionKey {
@@ -58,12 +88,16 @@ function guessFuelRegion(tz: IanaTimezone): FuelRegionKey {
   return "jawa_bali_nusa";
 }
 
-function guessIslandFromProvince(province: string, tz: IanaTimezone): IslandGroup {
+function guessIslandFromProvince(
+  province: string,
+  tz: IanaTimezone
+): IslandGroup {
   const lower = province.toLowerCase();
   if (lower.includes("bali")) return "bali";
   if (lower.includes("nusa tenggara")) return "nusa_tenggara";
   if (lower.includes("kalimantan")) return "kalimantan";
-  if (lower.includes("sulawesi") || lower.includes("gorontalo")) return "sulawesi";
+  if (lower.includes("sulawesi") || lower.includes("gorontalo"))
+    return "sulawesi";
   if (lower.includes("maluku")) return "maluku";
   if (lower.includes("papua")) return "papua";
   if (
@@ -82,9 +116,11 @@ function guessIslandFromProvince(province: string, tz: IanaTimezone): IslandGrou
   return "jawa";
 }
 
-function formatSubtitle(hub: OriginHub): string {
+function formatSubtitle(hub: PickerHub): string {
   const parts: string[] = [hub.province];
-  if (hub.nearest_airport_iata) {
+  if (typeof hub.spotCount === "number" && hub.spotCount > 0) {
+    parts.push(`${hub.spotCount} spot siap pilih`);
+  } else if (hub.nearest_airport_iata) {
     parts.push(`Bandara ${hub.nearest_airport_iata}`);
   } else if (hub.nearest_station_name) {
     parts.push(`Stasiun ${hub.nearest_station_name}`);
@@ -92,7 +128,7 @@ function formatSubtitle(hub: OriginHub): string {
   return parts.join(" · ");
 }
 
-function formatRightBadge(hub: OriginHub): string {
+function formatRightBadge(hub: PickerHub): string {
   const tz = getShortTimezone(hub.timezone);
   if (hub.nearest_airport_iata) {
     return `${hub.nearest_airport_iata} · ${tz}`;
@@ -100,7 +136,10 @@ function formatRightBadge(hub: OriginHub): string {
   return tz;
 }
 
-function renderModeIcon(hub: OriginHub, className = "w-4 h-4") {
+function renderModeIcon(hub: PickerHub, className = "w-4 h-4") {
+  if (hub.curatedSlug) {
+    return <CompassRouteGlyph className={className} />;
+  }
   if (hub.nearest_airport_iata) {
     return <PlaneGlyph className={className} />;
   }
@@ -110,7 +149,13 @@ function renderModeIcon(hub: OriginHub, className = "w-4 h-4") {
   return <PinGlyph className={className} />;
 }
 
-function HighlightMatch({ text, query }: { text: string; query: string }): ReactNode {
+function HighlightMatch({
+  text,
+  query,
+}: {
+  text: string;
+  query: string;
+}): ReactNode {
   const q = query.trim();
   if (!q) return text;
   const lowerText = text.toLowerCase();
@@ -165,8 +210,8 @@ export function LocationPicker({
   };
 
   const [query, setQuery] = useState("");
-  const [recentItems, setRecentItems] = useState<OriginHub[]>([]);
-  const [remoteResults, setRemoteResults] = useState<OriginHub[]>([]);
+  const [recentItems, setRecentItems] = useState<PickerHub[]>([]);
+  const [remoteResults, setRemoteResults] = useState<PickerHub[]>([]);
   const [loadingRemote, setLoadingRemote] = useState(false);
   const [geoBusy, setGeoBusy] = useState(false);
   const [geoStatus, setGeoStatus] = useState<string | null>(null);
@@ -178,7 +223,11 @@ export function LocationPicker({
     placeholder ??
     (mode === "origin" ? "Pilih kota asal..." : "Pilih kota tujuan...");
 
-  const popularHubs = useMemo(() => getPopularOriginHubs(), []);
+  const popularHubs = useMemo<PickerHub[]>(() => getPopularOriginHubs(), []);
+  const curatedDestHubs = useMemo<PickerHub[]>(
+    () => getAllDestinations().map(curatedToPickerHub),
+    []
+  );
 
   // Load recents and focus the appropriate input whenever opened.
   useEffect(() => {
@@ -235,12 +284,26 @@ export function LocationPicker({
     };
   }, [isOpen]);
 
-  // Instant curated client search.
-  const localMatches = useMemo(() => {
+  // Instant curated client search (20 curated destinations first in destination mode).
+  const localMatches = useMemo<PickerHub[]>(() => {
     const trimmed = query.trim();
     if (!trimmed) return [];
-    return searchOriginHubs(trimmed, 16);
-  }, [query]);
+    const hubMatches: PickerHub[] = searchOriginHubs(trimmed, 16);
+    if (mode !== "destination") {
+      return hubMatches;
+    }
+    const destMatches = searchDestinations(trimmed, 20).map(curatedToPickerHub);
+    const seen = new Set<string>();
+    const combined: PickerHub[] = [];
+    for (const item of [...destMatches, ...hubMatches]) {
+      const key = `${item.code.toLowerCase()}::${item.curatedSlug ?? "hub"}`;
+      if (seen.has(item.code.toLowerCase())) continue;
+      seen.add(item.code.toLowerCase());
+      seen.add(key);
+      combined.push(item);
+    }
+    return combined.slice(0, 20);
+  }, [query, mode]);
 
   // Optional debounced remote search across all 514 kab/kota when enabled.
   useEffect(() => {
@@ -279,7 +342,7 @@ export function LocationPicker({
           }[];
         };
 
-        const mapped: OriginHub[] = (json.results ?? []).map((r) => {
+        const mapped: PickerHub[] = (json.results ?? []).map((r) => {
           const tz = (
             r.timezone === "Asia/Makassar" || r.timezone === "Asia/Jayapura"
               ? r.timezone
@@ -326,30 +389,32 @@ export function LocationPicker({
   const mergedResults = useMemo(() => {
     if (!hasQuery) return [];
     const seen = new Set<string>();
-    const out: OriginHub[] = [];
+    const out: PickerHub[] = [];
     for (const item of [...localMatches, ...remoteResults]) {
       const key = item.code.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
       out.push(item);
     }
-    return out.slice(0, 18);
+    return out.slice(0, 20);
   }, [hasQuery, localMatches, remoteResults]);
 
   // Flat list of keyboard-navigable rows depending on empty vs typing state.
   const navigableItems = useMemo(() => {
     if (hasQuery) return mergedResults;
     const seen = new Set<string>();
-    const combined: OriginHub[] = [];
-    for (const item of [...recentItems, ...popularHubs]) {
+    const combined: PickerHub[] = [];
+    const baseList =
+      mode === "destination" ? curatedDestHubs : popularHubs;
+    for (const item of [...recentItems, ...baseList]) {
       if (seen.has(item.code)) continue;
       seen.add(item.code);
       combined.push(item);
     }
     return combined;
-  }, [hasQuery, mergedResults, recentItems, popularHubs]);
+  }, [hasQuery, mergedResults, recentItems, popularHubs, curatedDestHubs, mode]);
 
-  const commitLocation = (hub: OriginHub | null) => {
+  const commitLocation = (hub: PickerHub | null) => {
     if (mode === "origin") {
       saveOriginPreference(hub);
     } else if (hub) {
@@ -427,11 +492,11 @@ export function LocationPicker({
   };
 
   const isHero = variant === "hero";
-  const valueBadge = value ? formatRightBadge(value as OriginHub) : null;
+  const valueBadge = value ? formatRightBadge(value as PickerHub) : null;
   const desktopInputDisplay = isOpen ? query : value?.name ?? "";
 
   const renderResultRow = (
-    hub: OriginHub,
+    hub: PickerHub,
     indexInNav: number,
     showHighlight: boolean
   ) => {
@@ -439,7 +504,7 @@ export function LocationPicker({
     const isHighlighted = indexInNav === activeIndex;
     return (
       <li
-        key={`${showHighlight ? "s" : "r"}-${hub.code}`}
+        key={`${showHighlight ? "s" : "r"}-${hub.code}-${hub.curatedSlug ?? "hub"}`}
         role="option"
         aria-selected={isSelected}
       >
@@ -495,7 +560,7 @@ export function LocationPicker({
       className={
         isMobileSheet
           ? "flex-1 overflow-y-auto px-4 pb-6 pt-3 space-y-4"
-          : "max-h-[400px] overflow-y-auto p-2.5 space-y-3"
+          : "max-h-[420px] overflow-y-auto p-2.5 space-y-3"
       }
     >
       {!hasQuery && (
@@ -539,39 +604,60 @@ export function LocationPicker({
             </div>
           )}
 
-          <div>
-            <p className="px-2 pb-2 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6B6B6B]">
-              Populer di Indonesia
-            </p>
-            <div className="flex flex-wrap gap-1.5 px-1">
-              {popularHubs.map((hub) => {
-                const isSelected = value?.code === hub.code;
-                return (
-                  <button
-                    key={`chip-${hub.code}`}
-                    type="button"
-                    onClick={() => commitLocation(hub)}
-                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition-colors ${
-                      isSelected
-                        ? "border-[#14453D] bg-[#14453D] text-white"
-                        : "border-[#E6E2DA] bg-[#F8F7F4] text-[#181818] hover:border-[#14453D]/45 hover:bg-[#FFFFFF]"
-                    }`}
-                  >
-                    <span>{hub.name}</span>
-                    {hub.nearest_airport_iata && (
-                      <span
-                        className={`text-[10px] font-medium tabular-nums ${
-                          isSelected ? "text-white/80" : "text-[#6B6B6B]"
-                        }`}
-                      >
-                        {hub.nearest_airport_iata}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+          {mode === "destination" ? (
+            <div>
+              <div className="flex items-center justify-between px-2 pb-1.5">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6B6B6B]">
+                  20 Destinasi Pilihan (Lengkap dengan Spot)
+                </p>
+                <span className="text-[11px] text-[#6B6B6B]">
+                  Ketik untuk kota lain
+                </span>
+              </div>
+              <ul className="space-y-0.5">
+                {curatedDestHubs.map((hub) => {
+                  const navIdx = navigableItems.findIndex(
+                    (item) => item.code === hub.code
+                  );
+                  return renderResultRow(hub, navIdx, false);
+                })}
+              </ul>
             </div>
-          </div>
+          ) : (
+            <div>
+              <p className="px-2 pb-2 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6B6B6B]">
+                Kota Populer di Indonesia
+              </p>
+              <div className="flex flex-wrap gap-1.5 px-1">
+                {popularHubs.map((hub) => {
+                  const isSelected = value?.code === hub.code;
+                  return (
+                    <button
+                      key={`chip-${hub.code}`}
+                      type="button"
+                      onClick={() => commitLocation(hub)}
+                      className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition-colors ${
+                        isSelected
+                          ? "border-[#14453D] bg-[#14453D] text-white"
+                          : "border-[#E6E2DA] bg-[#F8F7F4] text-[#181818] hover:border-[#14453D]/45 hover:bg-[#FFFFFF]"
+                      }`}
+                    >
+                      <span>{hub.name}</span>
+                      {hub.nearest_airport_iata && (
+                        <span
+                          className={`text-[10px] font-medium tabular-nums ${
+                            isSelected ? "text-white/80" : "text-[#6B6B6B]"
+                          }`}
+                        >
+                          {hub.nearest_airport_iata}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </>
       )}
 
@@ -594,7 +680,7 @@ export function LocationPicker({
                   Kota tidak ditemukan
                 </p>
                 <p className="mt-1 text-[12px] text-[#6B6B6B] max-w-[260px] mx-auto leading-relaxed">
-                  Kota tidak ditemukan, coba nama kabupaten atau provinsi lain.
+                  Coba ketik nama kota, kabupaten, atau provinsi lain di Indonesia.
                 </p>
               </div>
             )
@@ -725,7 +811,7 @@ export function LocationPicker({
         <div
           id={listboxId}
           role="listbox"
-          className={`hidden md:block absolute top-full mt-2.5 w-[360px] lg:w-[390px] z-[70] rounded-2xl border border-[#E6E2DA] bg-[#FFFFFF] text-[#181818] shadow-[0_20px_50px_rgba(24,24,24,0.18)] ${
+          className={`hidden md:block absolute top-full mt-2.5 w-[370px] lg:w-[410px] z-[70] rounded-2xl border border-[#E6E2DA] bg-[#FFFFFF] text-[#181818] shadow-[0_20px_50px_rgba(24,24,24,0.18)] ${
             align === "right" ? "right-0" : "left-0"
           }`}
         >
@@ -768,7 +854,11 @@ export function LocationPicker({
                   setActiveIndex(0);
                 }}
                 onKeyDown={handleKeyDown}
-                placeholder="Ketik kota, provinsi, atau kode bandara"
+                placeholder={
+                  mode === "destination"
+                    ? "Cari Bali, Jogja, Bromo, atau kota lain..."
+                    : "Ketik kota, provinsi, atau kode bandara"
+                }
                 className="min-h-[46px] w-full rounded-xl border border-[#E6E2DA] bg-[#F8F7F4] pl-10 pr-10 text-[15px] text-[#181818] placeholder:text-[#6B6B6B]"
               />
               {query && (

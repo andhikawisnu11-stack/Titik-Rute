@@ -9,6 +9,7 @@ interface DemoPageProps {
     days?: string;
     pax?: string;
     stay?: string;
+    vibe?: string;
     template?: string;
     date?: string;
   }>;
@@ -27,6 +28,7 @@ export default async function DemoPage({ searchParams }: DemoPageProps) {
         days: params.days,
         pax: params.pax,
         stay: params.stay,
+        vibe: params.vibe,
         date: params.date,
       }}
     />

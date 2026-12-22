@@ -3,20 +3,33 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { createDraftFromParams } from "@/lib/data/demo-seed";
+import { findOriginHubByCodeOrName } from "@/lib/data/origin-hubs";
+import {
+  generateSmartTrip,
+  type TripVibe,
+} from "@/lib/itinerary-generator";
 import { loadSavedOrigin } from "@/lib/storage/origin-preference";
 import { getShortTimezone } from "@/lib/timezone";
+import {
+  destinationToTripOrigin,
+  evaluateTransportOptions,
+  type TransportOptionComparison,
+} from "@/lib/trip-budget-engine";
 import type {
+  StayStyle,
+  TransportMode,
   TripDraft,
+  TripExpense,
   TripItem,
   TripMember,
   TripOrigin,
   TripStorageAdapter,
 } from "@/lib/types/trip";
-import { OriginSelector } from "../OriginSelector";
+import { applyTransportModeToItems } from "@/lib/workspace-helpers";
+import type { PickerHub } from "../OriginSelector";
 import {
   BrandRouteIcon,
   ChecklistGlyph,
-  CloseGlyph,
   MapRouteGlyph,
   PlusGlyph,
   ScheduleGlyph,
@@ -26,6 +39,8 @@ import { BudgetTab } from "./BudgetTab";
 import { ChecklistTab } from "./ChecklistTab";
 import { ItineraryTab } from "./ItineraryTab";
 import { MapTab } from "./MapTab";
+import { SmartTripControlsBar } from "./SmartTripControlsBar";
+import { TripBudgetSummaryCard } from "./TripBudgetSummaryCard";
 import { UpgradeModal, type UpgradeReason } from "./UpgradeModal";
 
 export type WorkspaceTab = "itinerary" | "budget" | "map" | "checklist";
@@ -39,6 +54,7 @@ export interface DemoQuerySeed {
   days?: string;
   pax?: string;
   stay?: string;
+  vibe?: string;
   date?: string;
 }
 
@@ -47,22 +63,59 @@ interface TripWorkspaceProps {
   initialQuery?: DemoQuerySeed;
 }
 
+const VALID_VIBES: TripVibe[] = [
+  "rekomendasi",
+  "santai",
+  "padat",
+  "kuliner",
+  "keluarga",
+  "hemat",
+];
+
+function detectInitialTransportMode(draft: TripDraft): TransportMode {
+  const firstTransport = draft.items.find(
+    (item) => item.category === "transport" && item.transport?.mode
+  );
+  if (firstTransport?.transport?.mode) return firstTransport.transport.mode;
+  const origin =
+    draft.origin ?? findOriginHubByCodeOrName("31.71")!;
+  const { originLike: dest } = destinationToTripOrigin(
+    draft.templateSlug || draft.destination
+  );
+  return evaluateTransportOptions({
+    origin,
+    destination: dest,
+    pax: draft.members.length,
+  }).recommendedMode;
+}
+
 export function TripWorkspace({ adapter, initialQuery }: TripWorkspaceProps) {
   const [trip, setTrip] = useState<TripDraft | null>(null);
   const [previousDraft, setPreviousDraft] = useState<TripDraft | null>(null);
+  const [isFreshPreview, setIsFreshPreview] = useState(false);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("itinerary");
   const [upgradeReason, setUpgradeReason] = useState<UpgradeReason | null>(null);
   const [quickAddSignal, setQuickAddSignal] = useState(0);
   const [addingMember, setAddingMember] = useState(false);
   const [newMemberName, setNewMemberName] = useState("");
-  const [savedNotice, setSavedNotice] = useState<string>("Tersimpan otomatis di browser");
+  const [savedNotice, setSavedNotice] = useState<string>(
+    "Tersimpan otomatis di browser"
+  );
+  const [tripVibe, setTripVibe] = useState<TripVibe>(() =>
+    VALID_VIBES.includes(initialQuery?.vibe as TripVibe)
+      ? (initialQuery?.vibe as TripVibe)
+      : "rekomendasi"
+  );
+  const [selectedTransportMode, setSelectedTransportMode] =
+    useState<TransportMode>("pesawat");
 
   const hasExplicitQuery = Boolean(
     initialQuery?.templateSlug ||
       initialQuery?.to ||
       initialQuery?.days ||
       initialQuery?.pax ||
-      initialQuery?.stay
+      initialQuery?.stay ||
+      initialQuery?.vibe
   );
 
   useEffect(() => {
@@ -77,33 +130,55 @@ export function TripWorkspace({ adapter, initialQuery }: TripWorkspaceProps) {
             initialQuery?.from || initialQuery?.fromName
               ? undefined
               : savedOrigin,
+          maxMembersCap: adapter.capabilities.maxMembers,
         });
         if (existing && existing.destination !== fromQuery.destination) {
           setPreviousDraft(existing);
         }
         setTrip(fromQuery);
+        setSelectedTransportMode(detectInitialTransportMode(fromQuery));
         adapter.save(fromQuery);
         return;
       }
 
       if (existing) {
-        setTrip(existing.origin ? existing : { ...existing, origin: savedOrigin });
+        const hydrated = existing.origin
+          ? existing
+          : {
+              ...existing,
+              origin:
+                savedOrigin ?? findOriginHubByCodeOrName("31.71") ?? null,
+            };
+        setTrip(hydrated);
+        setSelectedTransportMode(detectInitialTransportMode(hydrated));
         return;
       }
 
-      const fallback = createDraftFromParams({
-        templateSlug: "labuan-bajo-4h3m",
+      // Fresh visitor with no query and no saved localStorage draft:
+      // Show a full, immediately interactive Yogyakarta preview + welcoming picker bar
+      const preview = createDraftFromParams({
+        to: "yogyakarta",
+        days: "3",
+        pax: "2",
+        stay: "budget",
+        vibe: "rekomendasi",
         origin: savedOrigin,
+        maxMembersCap: adapter.capabilities.maxMembers,
       });
-      setTrip(fallback);
-      adapter.save(fallback);
+      setIsFreshPreview(true);
+      setTrip(preview);
+      setSelectedTransportMode(detectInitialTransportMode(preview));
+      adapter.save(preview);
     });
 
     return () => window.cancelAnimationFrame(frame);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const updateTrip = (updater: (prev: TripDraft) => TripDraft) => {
+  const updateTrip = (
+    updater: (prev: TripDraft) => TripDraft,
+    notice = "Draft disimpan ke browser"
+  ) => {
     setTrip((prev) => {
       if (!prev) return prev;
       const next: TripDraft = {
@@ -111,9 +186,81 @@ export function TripWorkspace({ adapter, initialQuery }: TripWorkspaceProps) {
         updatedAtIso: new Date().toISOString(),
       };
       adapter.save(next);
-      setSavedNotice("Draft disimpan ke browser");
+      setSavedNotice(notice);
       return next;
     });
+  };
+
+  const resolvedDest = useMemo(() => {
+    if (!trip) return null;
+    return destinationToTripOrigin(trip.templateSlug || trip.destination);
+  }, [trip]);
+
+  const effectiveOrigin = useMemo<TripOrigin>(() => {
+    if (trip?.origin) return trip.origin;
+    const isJkt =
+      resolvedDest?.originLike.code === "31.71" ||
+      trip?.destination.toLowerCase().includes("jakarta");
+    return isJkt
+      ? findOriginHubByCodeOrName("32.73")!
+      : findOriginHubByCodeOrName("31.71")!;
+  }, [trip, resolvedDest]);
+
+  const regenerateSchedule = (overrides?: {
+    origin?: TripOrigin;
+    destination?: string | TripOrigin;
+    destinationSlug?: string;
+    days?: number;
+    vibe?: TripVibe;
+    stayStyle?: StayStyle;
+    transportMode?: TransportMode;
+  }) => {
+    if (!trip) return;
+    const nextOrigin = overrides?.origin ?? effectiveOrigin;
+    const nextDestArg =
+      overrides?.destination ?? trip.templateSlug ?? trip.destination;
+    const nextDays = overrides?.days ?? trip.daysCount;
+    const nextVibe = overrides?.vibe ?? tripVibe;
+    const nextStay = overrides?.stayStyle ?? trip.stayStyle;
+
+    const smart = generateSmartTrip({
+      origin: nextOrigin,
+      destination: nextDestArg,
+      days: nextDays,
+      pax: trip.members.length,
+      stayStyle: nextStay,
+      tripVibe: nextVibe,
+      transportMode: overrides?.transportMode,
+      startDate: trip.startDate,
+      season: trip.season,
+    });
+
+    setSelectedTransportMode(smart.transportMode);
+    setIsFreshPreview(false);
+
+    const destDisplayName =
+      smart.curatedDestination?.name ?? smart.destination.name;
+
+    updateTrip(
+      (prev) => ({
+        ...prev,
+        title:
+          overrides?.destination !== undefined
+            ? `Liburan ${destDisplayName}`
+            : prev.title,
+        destination: destDisplayName,
+        templateSlug:
+          smart.curatedDestination?.slug ?? overrides?.destinationSlug,
+        origin: nextOrigin,
+        daysCount: smart.days,
+        timezone: smart.destination.timezone,
+        stayStyle: smart.stayStyle,
+        costTier: smart.curatedDestination?.cost_tier ?? prev.costTier,
+        fuelRegion: nextOrigin.fuel_region_key,
+        items: smart.items,
+      }),
+      `Jadwal ${destDisplayName} disusun ulang otomatis`
+    );
   };
 
   const handleUpdateItems = (items: TripItem[]) => {
@@ -121,40 +268,108 @@ export function TripWorkspace({ adapter, initialQuery }: TripWorkspaceProps) {
   };
 
   const handleUpdateDaysCount = (daysCount: number) => {
-    updateTrip((prev) => ({ ...prev, daysCount }));
+    const safeDays = Math.max(1, Math.min(7, daysCount));
+    regenerateSchedule({ days: safeDays });
   };
 
   const handleOriginChange = (nextOrigin: TripOrigin | null) => {
-    updateTrip((prev) => {
-      const items = prev.items.map((item, idx) => {
-        if (idx === 0 && item.category === "transport" && item.transport) {
-          return {
-            ...item,
-            title: nextOrigin
-              ? `Perjalanan ${nextOrigin.name} ke ${prev.destination}`
-              : `Perjalanan menuju ${prev.destination}`,
-            transport: {
-              ...item.transport,
-              originLabel: nextOrigin
-                ? `${nextOrigin.name}${nextOrigin.nearest_airport_iata ? ` (${nextOrigin.nearest_airport_iata})` : ""}`
-                : "Pilih kota asal",
-              originTimezone: nextOrigin?.timezone ?? item.transport.originTimezone,
-              originLat:
-                nextOrigin && nextOrigin.lat !== 0 ? nextOrigin.lat : undefined,
-              originLng:
-                nextOrigin && nextOrigin.lng !== 0 ? nextOrigin.lng : undefined,
-            },
-          };
-        }
-        return item;
-      });
-      return {
+    if (!trip) return;
+    if (!nextOrigin) {
+      updateTrip((prev) => ({ ...prev, origin: null }));
+      return;
+    }
+    const destOrigin = resolvedDest?.originLike;
+    if (destOrigin && nextOrigin.code === destOrigin.code) return;
+
+    const evalRes = evaluateTransportOptions({
+      origin: nextOrigin,
+      destination: destOrigin ?? destinationToTripOrigin(trip.destination).originLike,
+      pax: trip.members.length,
+    });
+    const bestOpt =
+      evalRes.options.find((o) => o.recommended && o.available) ??
+      evalRes.options.find((o) => o.available) ??
+      evalRes.options[0];
+
+    setSelectedTransportMode(bestOpt.mode);
+    setIsFreshPreview(false);
+
+    updateTrip(
+      (prev) => ({
         ...prev,
         origin: nextOrigin,
-        fuelRegion: nextOrigin?.fuel_region_key ?? prev.fuelRegion,
-        items,
-      };
+        fuelRegion: nextOrigin.fuel_region_key,
+        items: applyTransportModeToItems({
+          items: prev.items,
+          origin: nextOrigin,
+          destination: destOrigin ?? destinationToTripOrigin(prev.destination).originLike,
+          startDate: prev.startDate,
+          daysCount: prev.daysCount,
+          mode: bestOpt.mode,
+          option: bestOpt,
+        }),
+      }),
+      `Rute keberangkatan diperbarui dari ${nextOrigin.name}`
+    );
+  };
+
+  const handleDestinationChange = (picked: PickerHub) => {
+    if (!trip) return;
+    const destTarget = picked.curatedSlug ?? picked;
+    regenerateSchedule({
+      destination: destTarget,
+      destinationSlug: picked.curatedSlug,
     });
+  };
+
+  const handleSwapRoute = () => {
+    if (!trip || !trip.origin || !resolvedDest) return;
+    const prevOrigin = trip.origin;
+    const prevDest = resolvedDest.originLike;
+    regenerateSchedule({
+      origin: prevDest,
+      destination: prevOrigin,
+    });
+  };
+
+  const handleSelectTransportMode = (
+    mode: TransportMode,
+    option: TransportOptionComparison
+  ) => {
+    if (!trip || !resolvedDest) return;
+    setSelectedTransportMode(mode);
+    updateTrip(
+      (prev) => ({
+        ...prev,
+        items: applyTransportModeToItems({
+          items: prev.items,
+          origin: effectiveOrigin,
+          destination: resolvedDest.originLike,
+          startDate: prev.startDate,
+          daysCount: prev.daysCount,
+          mode,
+          option,
+        }),
+      }),
+      `Moda transport diubah ke ${option.label}`
+    );
+  };
+
+  const handleChangeStayStyle = (stayStyle: StayStyle) => {
+    updateTrip((prev) => ({ ...prev, stayStyle }), "Kelas penginapan diperbarui");
+  };
+
+  const handleCopyBudgetToSplitBill = (expenses: TripExpense[]) => {
+    updateTrip(
+      (prev) => {
+        const manualExpenses = prev.expenses.filter((e) => !e.isEstimateLocked);
+        return {
+          ...prev,
+          expenses: [...expenses, ...manualExpenses],
+        };
+      },
+      "6 pos estimasi disalin ke Split Bill"
+    );
   };
 
   const handleOpenAddMember = () => {
@@ -217,6 +432,7 @@ export function TripWorkspace({ adapter, initialQuery }: TripWorkspaceProps) {
   const handleRestorePrevious = () => {
     if (!previousDraft) return;
     setTrip(previousDraft);
+    setSelectedTransportMode(detectInitialTransportMode(previousDraft));
     adapter.save(previousDraft);
     setPreviousDraft(null);
     setSavedNotice("Draft sebelumnya dipulihkan");
@@ -224,29 +440,53 @@ export function TripWorkspace({ adapter, initialQuery }: TripWorkspaceProps) {
 
   const handleResetDemo = () => {
     adapter.clear();
-    const fresh = createDraftFromParams({ templateSlug: "labuan-bajo-4h3m" });
+    const fresh = createDraftFromParams({
+      to: "yogyakarta",
+      days: "3",
+      pax: "2",
+      stay: "budget",
+      maxMembersCap: adapter.capabilities.maxMembers,
+    });
     setTrip(fresh);
+    setTripVibe("rekomendasi");
+    setSelectedTransportMode(detectInitialTransportMode(fresh));
     adapter.save(fresh);
     setPreviousDraft(null);
+    setIsFreshPreview(true);
     setSavedNotice("Draft direset ke contoh awal");
   };
 
   const tabMeta = useMemo(
     () => [
-      { id: "itinerary" as const, label: "Itinerary", short: "Jadwal", Icon: ScheduleGlyph },
-      { id: "budget" as const, label: "Estimasi & Budget", short: "Budget", Icon: SplitBillGlyph },
+      {
+        id: "itinerary" as const,
+        label: "Jadwal & Spot",
+        short: "Jadwal",
+        Icon: ScheduleGlyph,
+      },
+      {
+        id: "budget" as const,
+        label: "Split Bill & Rincian",
+        short: "Budget",
+        Icon: SplitBillGlyph,
+      },
       { id: "map" as const, label: "Peta", short: "Peta", Icon: MapRouteGlyph },
-      { id: "checklist" as const, label: "Ceklis", short: "Ceklis", Icon: ChecklistGlyph },
+      {
+        id: "checklist" as const,
+        label: "Ceklis",
+        short: "Ceklis",
+        Icon: ChecklistGlyph,
+      },
     ],
     []
   );
 
-  if (!trip) {
+  if (!trip || !resolvedDest) {
     return (
-      <div className="min-h-screen bg-[#F8F7F4] px-4 py-10 max-w-[1160px] mx-auto">
+      <div className="min-h-screen bg-[#F8F7F4] px-4 py-10 max-w-[1180px] mx-auto">
         <div className="h-10 w-48 rounded-full bg-[#E6E2DA] animate-pulse" />
-        <div className="mt-6 h-24 w-full rounded-2xl bg-[#E6E2DA]/70 animate-pulse" />
-        <div className="mt-6 h-64 w-full rounded-2xl bg-[#E6E2DA]/60 animate-pulse" />
+        <div className="mt-6 h-28 w-full rounded-2xl bg-[#E6E2DA]/70 animate-pulse" />
+        <div className="mt-6 h-56 w-full rounded-2xl bg-[#E6E2DA]/60 animate-pulse" />
       </div>
     );
   }
@@ -255,7 +495,7 @@ export function TripWorkspace({ adapter, initialQuery }: TripWorkspaceProps) {
     <div className="min-h-screen bg-[#F8F7F4] text-[#181818]">
       {/* Workspace top bar */}
       <header className="sticky top-0 z-40 bg-[#F8F7F4]/92 backdrop-blur-xl border-b border-[#E6E2DA]">
-        <div className="w-full max-w-[1180px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+        <div className="w-full max-w-[1220px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <Link
               href="/"
@@ -265,13 +505,16 @@ export function TripWorkspace({ adapter, initialQuery }: TripWorkspaceProps) {
               <BrandRouteIcon className="w-5 h-5" />
               <span className="hidden sm:inline">TitikRute</span>
             </Link>
-            <span aria-hidden="true" className="h-4 w-px bg-[#E6E2DA] shrink-0" />
+            <span
+              aria-hidden="true"
+              className="h-4 w-px bg-[#E6E2DA] shrink-0"
+            />
             <div className="min-w-0">
               <p className="text-[14px] font-bold text-[#181818] truncate">
                 {trip.title}
               </p>
               <p className="text-[11px] text-[#6B6B6B] tabular-nums truncate">
-                {trip.daysCount}H{Math.max(1, trip.daysCount - 1)}M ·{" "}
+                {trip.daysCount}H{Math.max(0, trip.daysCount - 1)}M ·{" "}
                 {getShortTimezone(trip.timezone)} · {savedNotice}
               </p>
             </div>
@@ -298,12 +541,32 @@ export function TripWorkspace({ adapter, initialQuery }: TripWorkspaceProps) {
 
       <main
         id="konten-utama"
-        className="w-full max-w-[1180px] mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-28 md:pb-16 space-y-6"
+        className="w-full max-w-[1220px] mx-auto px-4 sm:px-6 lg:px-8 pt-5 pb-32 md:pb-16 space-y-5"
       >
+        {isFreshPreview && (
+          <div className="rounded-2xl bg-[#14453D] text-white px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <p className="text-[14px] font-bold">
+                Mulai dari mana saja — langsung ganti Kota Asal &amp; Tujuan di bawah
+              </p>
+              <p className="text-[12px] text-white/85 mt-0.5">
+                Kami siapkan contoh jadwal Yogyakarta 3H2M lengkap dengan estimasi biaya agar kamu langsung melihat cara kerjanya.
+              </p>
+            </div>
+            <Link
+              href="/#rute-siap-pakai"
+              className="inline-flex min-h-[36px] shrink-0 items-center justify-center rounded-full bg-white/15 border border-white/25 px-3.5 text-[12px] font-semibold text-white hover:bg-white hover:text-[#181818] transition-colors whitespace-nowrap"
+            >
+              Lihat 20 destinasi
+            </Link>
+          </div>
+        )}
+
         {previousDraft && (
           <div className="rounded-xl bg-[#FFFFFF] border border-[#E6E2DA] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-[13px]">
             <span className="text-[#6B6B6B]">
-              Kamu membuka rute baru. Draft sebelumnya ({previousDraft.title}) masih bisa dipulihkan.
+              Kamu membuka rute baru. Draft sebelumnya ({previousDraft.title})
+              masih bisa dipulihkan.
             </span>
             <button
               type="button"
@@ -315,74 +578,30 @@ export function TripWorkspace({ adapter, initialQuery }: TripWorkspaceProps) {
           </div>
         )}
 
-        {/* Trip title & member bar */}
-        <section className="rounded-2xl bg-[#FFFFFF] border border-[#E6E2DA] p-5 space-y-4">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="flex-1 min-w-0">
-              <label htmlFor="workspace-trip-title" className="sr-only">
-                Nama perjalanan
-              </label>
-              <input
-                id="workspace-trip-title"
-                type="text"
-                value={trip.title}
-                onChange={(event) =>
-                  updateTrip((prev) => ({ ...prev, title: event.target.value }))
-                }
-                className="w-full bg-transparent text-[22px] sm:text-[26px] font-extrabold tracking-[-0.025em] text-[#181818] rounded px-1 -ml-1"
-              />
-              <p className="mt-1 text-[13px] text-[#6B6B6B]">
-                {adapter.capabilities.mode === "local"
-                  ? `Mode coba lokal (maks. ${adapter.capabilities.maxMembers} anggota · tersimpan di browser ini).`
-                  : "Tersimpan di cloud."}
-              </p>
-            </div>
-
-            <div className="w-full lg:w-[270px] shrink-0">
-              <OriginSelector
-                id="workspace-origin"
-                mode="origin"
-                label="Berangkat dari"
-                value={trip.origin ?? null}
-                onChange={handleOriginChange}
-                enableRemoteSearch={adapter.capabilities.mode === "server"}
-                showSubBadge
-                align="right"
-                placeholder="Pilih kota asal..."
-              />
-            </div>
-          </div>
-
-          <div className="pt-3 border-t border-[#E6E2DA] flex flex-wrap items-center gap-2">
-            {trip.members.map((member) => (
-              <span
-                key={member.id}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-[#F8F7F4] border border-[#E6E2DA] pl-3 pr-2 text-[13px] font-medium text-[#181818]"
-              >
-                <span>{member.name}</span>
-                {trip.members.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveMember(member.id)}
-                    aria-label={`Hapus anggota ${member.name}`}
-                    className="inline-flex h-5 w-5 items-center justify-center rounded-full text-[#6B6B6B] hover:bg-[#E6E2DA] hover:text-[#181818]"
-                  >
-                    <CloseGlyph className="w-3 h-3" />
-                  </button>
-                )}
-              </span>
-            ))}
-
-            <button
-              type="button"
-              onClick={handleOpenAddMember}
-              className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-dashed border-[#14453D] px-3.5 text-[13px] font-semibold text-[#14453D] hover:bg-[#14453D]/10 transition-colors"
-            >
-              <PlusGlyph className="w-3.5 h-3.5" />
-              <span>Anggota</span>
-            </button>
-          </div>
-        </section>
+        {/* Smart Controls Bar */}
+        <SmartTripControlsBar
+          trip={trip}
+          destinationHub={resolvedDest.originLike}
+          tripVibe={tripVibe}
+          enableRemoteSearch={adapter.capabilities.mode === "server"}
+          subtitleText={
+            adapter.capabilities.mode === "local"
+              ? `Mode coba lokal (maks. ${adapter.capabilities.maxMembers} peserta · tersimpan otomatis di browser ini).`
+              : "Tersimpan di cloud."
+          }
+          onChangeTitle={(title) => updateTrip((prev) => ({ ...prev, title }))}
+          onChangeOrigin={handleOriginChange}
+          onChangeDestination={handleDestinationChange}
+          onSwapRoute={handleSwapRoute}
+          onChangeDays={handleUpdateDaysCount}
+          onChangeVibe={(nextVibe) => {
+            setTripVibe(nextVibe);
+            regenerateSchedule({ vibe: nextVibe });
+          }}
+          onRegenerateTrip={() => regenerateSchedule()}
+          onOpenAddMember={handleOpenAddMember}
+          onRemoveMember={handleRemoveMember}
+        />
 
         {addingMember && (
           <form
@@ -416,6 +635,16 @@ export function TripWorkspace({ adapter, initialQuery }: TripWorkspaceProps) {
             </button>
           </form>
         )}
+
+        {/* Prominent Instant Budget Summary + 1-Click Mode Comparison */}
+        <TripBudgetSummaryCard
+          trip={trip}
+          selectedTransportMode={selectedTransportMode}
+          onSelectTransportMode={handleSelectTransportMode}
+          onChangeStayStyle={handleChangeStayStyle}
+          onCopyToSplitBill={handleCopyBudgetToSplitBill}
+          onJumpToSplitBill={() => setActiveTab("budget")}
+        />
 
         {/* Desktop tab navigation */}
         <div
@@ -470,7 +699,9 @@ export function TripWorkspace({ adapter, initialQuery }: TripWorkspaceProps) {
           {activeTab === "checklist" && (
             <ChecklistTab
               trip={trip}
-              onUpdate={(checklist) => updateTrip((prev) => ({ ...prev, checklist }))}
+              onUpdate={(checklist) =>
+                updateTrip((prev) => ({ ...prev, checklist }))
+              }
             />
           )}
         </div>
