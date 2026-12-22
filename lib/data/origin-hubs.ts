@@ -21,6 +21,8 @@ export interface OriginHub {
   fuel_region_key: FuelRegionKey;
   nearest_airport_iata: string | null;
   nearest_station_name: string | null;
+  aliases?: string[];
+  is_popular?: boolean;
 }
 
 // 50 curated hubs spanning Sumatera, Jawa, Bali, NTB, NTT, Kalimantan, Sulawesi, Maluku, and Papua.
@@ -50,6 +52,8 @@ export const ORIGIN_HUBS: OriginHub[] = [
     fuel_region_key: "sumatera_kalimantan_sulawesi",
     nearest_airport_iata: "KNO",
     nearest_station_name: "Medan",
+    aliases: ["kno", "kualanamu", "sumut", "mdn", "danau toba", "toba"],
+    is_popular: true,
   },
   {
     code: "13.71",
@@ -184,6 +188,8 @@ export const ORIGIN_HUBS: OriginHub[] = [
     fuel_region_key: "jawa_bali_nusa",
     nearest_airport_iata: "CGK",
     nearest_station_name: "Gambir",
+    aliases: ["jkt", "cgk", "hlp", "soekarno hatta", "soetta", "halim", "gambir", "gmr", "dki"],
+    is_popular: true,
   },
   {
     code: "32.71",
@@ -232,6 +238,8 @@ export const ORIGIN_HUBS: OriginHub[] = [
     fuel_region_key: "jawa_bali_nusa",
     nearest_airport_iata: "BDO",
     nearest_station_name: "Bandung",
+    aliases: ["bdg", "bdo", "lembang", "ciwidey", "jabar", "braga"],
+    is_popular: true,
   },
   {
     code: "32.74",
@@ -268,6 +276,8 @@ export const ORIGIN_HUBS: OriginHub[] = [
     fuel_region_key: "jawa_bali_nusa",
     nearest_airport_iata: "SRG",
     nearest_station_name: "Semarang Tawang",
+    aliases: ["smg", "srg", "tawang", "jateng", "kota lama"],
+    is_popular: true,
   },
   {
     code: "33.72",
@@ -280,6 +290,7 @@ export const ORIGIN_HUBS: OriginHub[] = [
     fuel_region_key: "jawa_bali_nusa",
     nearest_airport_iata: "SOC",
     nearest_station_name: "Solo Balapan",
+    aliases: ["solo", "surakarta", "soc", "slo", "balapan"],
   },
   {
     code: "34.71",
@@ -292,6 +303,8 @@ export const ORIGIN_HUBS: OriginHub[] = [
     fuel_region_key: "jawa_bali_nusa",
     nearest_airport_iata: "YIA",
     nearest_station_name: "Yogyakarta Tugu",
+    aliases: ["jogja", "yogya", "yia", "yk", "tugu", "malioboro", "diy", "prambanan", "borobudur"],
+    is_popular: true,
   },
   {
     code: "35.78",
@@ -304,6 +317,8 @@ export const ORIGIN_HUBS: OriginHub[] = [
     fuel_region_key: "jawa_bali_nusa",
     nearest_airport_iata: "SUB",
     nearest_station_name: "Surabaya Gubeng",
+    aliases: ["sby", "sub", "juanda", "gubeng", "jatim"],
+    is_popular: true,
   },
   {
     code: "35.73",
@@ -316,6 +331,7 @@ export const ORIGIN_HUBS: OriginHub[] = [
     fuel_region_key: "jawa_bali_nusa",
     nearest_airport_iata: "MLG",
     nearest_station_name: "Malang Kotabaru",
+    aliases: ["mlg", "bromo", "batu", "gunung bromo"],
   },
   {
     code: "35.10",
@@ -342,6 +358,8 @@ export const ORIGIN_HUBS: OriginHub[] = [
     fuel_region_key: "jawa_bali_nusa",
     nearest_airport_iata: "DPS",
     nearest_station_name: null,
+    aliases: ["bali", "dps", "ngurah rai", "kuta", "canggu", "seminyak", "sanur", "nusa penida", "penida"],
+    is_popular: true,
   },
   {
     code: "51.04",
@@ -354,6 +372,7 @@ export const ORIGIN_HUBS: OriginHub[] = [
     fuel_region_key: "jawa_bali_nusa",
     nearest_airport_iata: "DPS",
     nearest_station_name: null,
+    aliases: ["ubud", "gianyar", "bali"],
   },
   {
     code: "52.71",
@@ -366,6 +385,8 @@ export const ORIGIN_HUBS: OriginHub[] = [
     fuel_region_key: "jawa_bali_nusa",
     nearest_airport_iata: "LOP",
     nearest_station_name: null,
+    aliases: ["lombok", "lop", "ntb", "gili", "mandalika", "senggigi"],
+    is_popular: true,
   },
   {
     code: "52.04",
@@ -390,6 +411,8 @@ export const ORIGIN_HUBS: OriginHub[] = [
     fuel_region_key: "jawa_bali_nusa",
     nearest_airport_iata: "LBJ",
     nearest_station_name: null,
+    aliases: ["bajo", "lbj", "komodo", "padar", "pulau padar", "ntt", "flores"],
+    is_popular: true,
   },
   {
     code: "53.71",
@@ -452,6 +475,8 @@ export const ORIGIN_HUBS: OriginHub[] = [
     fuel_region_key: "sumatera_kalimantan_sulawesi",
     nearest_airport_iata: "BPN",
     nearest_station_name: null,
+    aliases: ["bpn", "kaltim", "sepinggan", "ikn"],
+    is_popular: true,
   },
   {
     code: "64.72",
@@ -538,6 +563,8 @@ export const ORIGIN_HUBS: OriginHub[] = [
     fuel_region_key: "sumatera_kalimantan_sulawesi",
     nearest_airport_iata: "UPG",
     nearest_station_name: null,
+    aliases: ["upg", "mks", "ujung pandang", "sulsel", "hasanuddin"],
+    is_popular: true,
   },
   {
     code: "73.18",
@@ -600,6 +627,8 @@ export const ORIGIN_HUBS: OriginHub[] = [
     fuel_region_key: "maluku_papua",
     nearest_airport_iata: "SOQ",
     nearest_station_name: null,
+    aliases: ["raja ampat", "wayag", "waisai", "soq", "piaynemo", "misool", "papua"],
+    is_popular: true,
   },
   {
     code: "92.02",
@@ -639,6 +668,43 @@ export const ORIGIN_HUBS: OriginHub[] = [
   },
 ];
 
+export function getPopularOriginHubs(): OriginHub[] {
+  return ORIGIN_HUBS.filter((h) => h.is_popular);
+}
+
+export function searchOriginHubs(query: string, limit = 16): OriginHub[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return getPopularOriginHubs();
+
+  const scored: { hub: OriginHub; score: number }[] = [];
+  for (const hub of ORIGIN_HUBS) {
+    const nameL = hub.name.toLowerCase();
+    const provL = hub.province.toLowerCase();
+    const iataL = (hub.nearest_airport_iata ?? "").toLowerCase();
+    const stationL = (hub.nearest_station_name ?? "").toLowerCase();
+    const aliases = (hub.aliases ?? []).map((a) => a.toLowerCase());
+
+    let score = 0;
+    if (nameL === q || iataL === q || aliases.includes(q)) score = 100;
+    else if (nameL.startsWith(q)) score = 85;
+    else if (aliases.some((a) => a.startsWith(q))) score = 80;
+    else if (nameL.includes(q)) score = 65;
+    else if (aliases.some((a) => a.includes(q))) score = 60;
+    else if (iataL.includes(q) || stationL.includes(q)) score = 55;
+    else if (provL.includes(q) || hub.island_group.includes(q)) score = 40;
+
+    if (score > 0) {
+      if (hub.is_popular) score += 4;
+      scored.push({ hub, score });
+    }
+  }
+
+  return scored
+    .sort((a, b) => b.score - a.score || a.hub.name.localeCompare(b.hub.name))
+    .slice(0, limit)
+    .map((entry) => entry.hub);
+}
+
 export function findOriginHubByCodeOrName(
   query: string | undefined | null
 ): OriginHub | undefined {
@@ -651,6 +717,9 @@ export function findOriginHubByCodeOrName(
       (h) => h.nearest_airport_iata?.toLowerCase() === trimmed
     ) ??
     ORIGIN_HUBS.find((h) => h.name.toLowerCase() === trimmed) ??
+    ORIGIN_HUBS.find((h) =>
+      (h.aliases ?? []).some((a) => a.toLowerCase() === trimmed)
+    ) ??
     ORIGIN_HUBS.find((h) => trimmed.includes(h.name.toLowerCase()))
   );
 }

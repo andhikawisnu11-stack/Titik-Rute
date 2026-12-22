@@ -1,14 +1,45 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { resolveDestinationHub, type OriginHub } from "@/lib/data/origin-hubs";
 import { HERO_SLIDES } from "@/lib/data/route-templates";
-import { loadSavedOrigin } from "@/lib/storage/origin-preference";
-import type { TripOrigin } from "@/lib/types/trip";
-import { ArrowRightGlyph, PauseGlyph, PinGlyph, PlayGlyph } from "./Icons";
-import { OriginSelector } from "./OriginSelector";
+import {
+  loadSavedOrigin,
+  pushRecentLocation,
+  saveOriginPreference,
+} from "@/lib/storage/origin-preference";
+import type { StayStyle, TripOrigin } from "@/lib/types/trip";
+import {
+  ArrowRightGlyph,
+  ChevronDownGlyph,
+  MinusGlyph,
+  PauseGlyph,
+  PinGlyph,
+  PlayGlyph,
+  PlusGlyph,
+  SwapGlyph,
+} from "./Icons";
+import { LocationPicker } from "./OriginSelector";
 
 const SLIDE_INTERVAL_MS = 6500;
+
+const DURATION_CHIPS = [
+  { days: 2, label: "2H1M" },
+  { days: 3, label: "3H2M" },
+  { days: 4, label: "4H3M" },
+  { days: 5, label: "5H4M" },
+  { days: 7, label: "7H6M" },
+];
+
+const STAY_OPTIONS: { value: StayStyle; label: string; hint: string }[] = [
+  { value: "backpacker", label: "Backpacker", hint: "Hostel / dorm hemat" },
+  { value: "budget", label: "Budget", hint: "Guesthouse / hotel bintang 2" },
+  { value: "mid", label: "Nyaman", hint: "Hotel bintang 3–4 pilihan" },
+  { value: "resort", label: "Resort", hint: "Villa / tepi pantai & alam" },
+];
+
+type HeroPopoverKey = "origin" | "dest" | "days" | "pax" | "stay" | null;
 
 function subscribeReducedMotion(callback: () => void) {
   const mediaQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -20,12 +51,19 @@ function getReducedMotionSnapshot() {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
+function formatDurationBadge(days: number): string {
+  const nights = Math.max(0, days - 1);
+  return nights > 0 ? `${days}H${nights}M` : `${days} hari`;
+}
+
 interface HeroSliderProps {
   availableAssets: Record<string, boolean>;
 }
 
 export function HeroSlider({ availableAssets }: HeroSliderProps) {
   const router = useRouter();
+  const barRef = useRef<HTMLFormElement>(null);
+
   const [activeIndex, setActiveIndex] = useState(0);
   const [isHovered, setIsHovered] = useState(false);
   const [isFocusInside, setIsFocusInside] = useState(false);
@@ -37,10 +75,13 @@ export function HeroSlider({ availableAssets }: HeroSliderProps) {
   );
 
   const [origin, setOrigin] = useState<TripOrigin | null>(null);
-  const [destination, setDestination] = useState("");
-  const [days, setDays] = useState("4");
-  const [pax, setPax] = useState("4");
-  const [stay, setStay] = useState("mid");
+  const [destHub, setDestHub] = useState<TripOrigin | null>(null);
+  const [days, setDays] = useState(4);
+  const [pax, setPax] = useState(4);
+  const [stay, setStay] = useState<StayStyle>("mid");
+  const [openPopover, setOpenPopover] = useState<HeroPopoverKey>(null);
+  const [swapRotated, setSwapRotated] = useState(false);
+  const [validationError, setValidationError] = useState<string | null>(null);
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
@@ -50,7 +91,31 @@ export function HeroSlider({ availableAssets }: HeroSliderProps) {
     return () => window.cancelAnimationFrame(frame);
   }, []);
 
-  const isPaused = isHovered || isFocusInside || isUserPaused || prefersReducedMotion;
+  // Close compact Hero popovers when clicking outside the search bar or pressing Escape.
+  useEffect(() => {
+    if (!openPopover || openPopover === "origin" || openPopover === "dest") {
+      return;
+    }
+    const onOutside = (event: MouseEvent) => {
+      if (barRef.current && !barRef.current.contains(event.target as Node)) {
+        setOpenPopover(null);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpenPopover(null);
+      }
+    };
+    document.addEventListener("mousedown", onOutside);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onOutside);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openPopover]);
+
+  const isPaused =
+    isHovered || isFocusInside || isUserPaused || prefersReducedMotion;
 
   useEffect(() => {
     if (isPaused) return;
@@ -61,19 +126,72 @@ export function HeroSlider({ availableAssets }: HeroSliderProps) {
   }, [isPaused]);
 
   const activeSlide = HERO_SLIDES[activeIndex];
+  const isSameCity = Boolean(origin && destHub && origin.code === destHub.code);
+  const activeStayOption =
+    STAY_OPTIONS.find((item) => item.value === stay) ?? STAY_OPTIONS[2];
+
+  const handleSwap = () => {
+    if (!origin && !destHub) return;
+    const nextOrigin = destHub;
+    const nextDest = origin;
+    setOrigin(nextOrigin);
+    setDestHub(nextDest);
+    saveOriginPreference(nextOrigin as OriginHub | null);
+    if (nextDest) {
+      pushRecentLocation("destination", nextDest as OriginHub);
+    }
+    setSwapRotated((prev) => !prev);
+    setValidationError(null);
+  };
+
+  const handleOriginPick = (picked: OriginHub) => {
+    if (destHub && picked.code === destHub.code) {
+      setValidationError("Kota asal dan tujuan tidak boleh sama.");
+      return;
+    }
+    setValidationError(null);
+    if (!destHub) {
+      window.setTimeout(() => setOpenPopover("dest"), 120);
+    }
+  };
+
+  const handleDestPick = (picked: OriginHub) => {
+    if (origin && picked.code === origin.code) {
+      setValidationError("Kota asal dan tujuan tidak boleh sama.");
+      return;
+    }
+    setValidationError(null);
+    window.setTimeout(() => setOpenPopover("days"), 120);
+  };
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (isSameCity) {
+      setValidationError("Pilih kota tujuan yang berbeda dari kota asal.");
+      return;
+    }
+
+    const fallbackDest = resolveDestinationHub(activeSlide.defaultDestination);
+    const chosenDestName = destHub?.name ?? activeSlide.defaultDestination;
+
+    if (origin && !destHub && origin.code === fallbackDest.code) {
+      setValidationError("Pilih kota tujuan yang berbeda dari kota asal.");
+      setOpenPopover("dest");
+      return;
+    }
+
+    setValidationError(null);
+    setOpenPopover(null);
+
     const params = new URLSearchParams();
     if (origin) {
       params.set("from", origin.code);
       params.set("fromName", origin.name);
       params.set("fromTz", origin.timezone);
     }
-    const chosenDestination = destination.trim() || activeSlide.defaultDestination;
-    params.set("to", chosenDestination);
-    params.set("days", days);
-    params.set("pax", pax);
+    params.set("to", chosenDestName);
+    params.set("days", String(days));
+    params.set("pax", String(pax));
     params.set("stay", stay);
     router.push(`/demo?${params.toString()}`);
   };
@@ -81,7 +199,7 @@ export function HeroSlider({ availableAssets }: HeroSliderProps) {
   return (
     <section
       aria-label="Sorotan destinasi Nusantara"
-      className="relative w-full min-h-[620px] md:min-h-[680px] lg:h-[86dvh] lg:max-h-[820px] flex flex-col justify-between overflow-x-clip bg-[#232524]"
+      className="relative w-full min-h-[640px] md:min-h-[680px] lg:h-[86dvh] lg:max-h-[820px] flex flex-col justify-between bg-[#232524]"
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       onFocus={() => setIsFocusInside(true)}
@@ -91,8 +209,8 @@ export function HeroSlider({ availableAssets }: HeroSliderProps) {
         }
       }}
     >
-      {/* Background slides with local photo or atmospheric landscape fallback */}
-      <div className="absolute inset-0 z-0" aria-hidden="true">
+      {/* Background slides — overflow-hidden isolated strictly here so dropdowns never clip */}
+      <div className="absolute inset-0 z-0 overflow-hidden" aria-hidden="true">
         {HERO_SLIDES.map((slide, idx) => {
           const isActive = idx === activeIndex;
           const hasImage = Boolean(availableAssets[slide.imageSrc]);
@@ -233,7 +351,7 @@ export function HeroSlider({ availableAssets }: HeroSliderProps) {
       </div>
 
       {/* Center headline */}
-      <div className="relative z-10 w-full max-w-[920px] mx-auto px-4 sm:px-6 text-center py-8 md:py-12">
+      <div className="relative z-10 w-full max-w-[920px] mx-auto px-4 sm:px-6 text-center py-6 md:py-10">
         <h1
           className="font-extrabold text-white tracking-[-0.03em] leading-[1.06]"
           style={{
@@ -255,146 +373,305 @@ export function HeroSlider({ availableAssets }: HeroSliderProps) {
       </div>
 
       {/* Bottom translucent glass quick-start bar */}
-      <div className="relative z-10 w-full max-w-[1140px] mx-auto px-4 sm:px-6 lg:px-8 pb-6 md:pb-8 lg:pb-10">
+      <div className="relative z-30 w-full max-w-[1160px] mx-auto px-4 sm:px-6 lg:px-8 pb-6 md:pb-8 lg:pb-10">
         <form
+          ref={barRef}
           onSubmit={handleSubmit}
           aria-label="Mulai menyusun perjalanan cepat"
-          className="rounded-2xl md:rounded-[20px] bg-[#181818]/45 backdrop-blur-xl border border-white/25 p-3 md:p-2.5 shadow-lg"
+          className="rounded-2xl md:rounded-[20px] bg-[#181818]/50 backdrop-blur-xl border border-white/25 p-3 md:p-2.5 shadow-xl"
         >
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1.15fr_1.15fr_0.75fr_0.7fr_0.85fr_auto] gap-2 lg:gap-0 lg:items-center">
-            <div className="px-3 py-2 lg:px-4 lg:py-2 lg:border-r lg:border-white/20">
-              <OriginSelector
-                id="hero-from"
-                label="Berangkat dari"
-                value={origin}
-                onChange={setOrigin}
-                mode="local"
-                variant="hero"
-                placeholder="Pilih kota asal..."
-              />
+          <div className="grid grid-cols-1 lg:grid-cols-[2.35fr_0.75fr_0.72fr_0.86fr_auto] gap-2 lg:gap-0 lg:items-center">
+            {/* Origin + Swap + Destination block */}
+            <div className="relative grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] items-center gap-1.5 sm:gap-1 lg:border-r lg:border-white/20 lg:pr-2">
+              <div className="px-3 py-2 lg:px-3.5 lg:py-2 rounded-xl bg-white/[0.06] sm:bg-transparent">
+                <LocationPicker
+                  id="hero-from"
+                  mode="origin"
+                  label="Berangkat dari"
+                  value={origin}
+                  onChange={(next) => {
+                    setOrigin(next);
+                    setValidationError(null);
+                  }}
+                  onPick={handleOriginPick}
+                  enableRemoteSearch={false}
+                  variant="hero"
+                  placeholder="Pilih kota asal..."
+                  showSubBadge
+                  open={openPopover === "origin"}
+                  onOpenChange={(nextOpen) =>
+                    setOpenPopover(nextOpen ? "origin" : null)
+                  }
+                />
+              </div>
+
+              <div className="hidden sm:flex items-center justify-center">
+                <button
+                  type="button"
+                  onClick={handleSwap}
+                  aria-label="Tukar kota asal dan tujuan"
+                  title="Tukar arah"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/30 bg-white/15 text-white hover:bg-white hover:text-[#181818] active:scale-95 transition-all"
+                >
+                  <SwapGlyph
+                    className={`w-4 h-4 transition-transform duration-300 ${
+                      swapRotated ? "rotate-180" : "rotate-0"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Mobile floating swap button at the right edge between stacked inputs */}
+              <button
+                type="button"
+                onClick={handleSwap}
+                aria-label="Tukar kota asal dan tujuan"
+                className="sm:hidden absolute right-3 top-1/2 -translate-y-1/2 z-10 inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/35 bg-[#181818]/80 text-white shadow-md backdrop-blur-md active:scale-95 transition-all"
+              >
+                <SwapGlyph
+                  className={`w-4 h-4 rotate-90 transition-transform duration-300 ${
+                    swapRotated ? "rotate-[270deg]" : "rotate-90"
+                  }`}
+                />
+              </button>
+
+              <div className="px-3 py-2 lg:px-3.5 lg:py-2 rounded-xl bg-white/[0.06] sm:bg-transparent">
+                <LocationPicker
+                  id="hero-to"
+                  mode="destination"
+                  label="Tujuan"
+                  value={destHub}
+                  onChange={(next) => {
+                    setDestHub(next);
+                    setValidationError(null);
+                  }}
+                  onPick={handleDestPick}
+                  enableRemoteSearch={false}
+                  variant="hero"
+                  placeholder={activeSlide.defaultDestination}
+                  align="right"
+                  showSubBadge
+                  open={openPopover === "dest"}
+                  onOpenChange={(nextOpen) =>
+                    setOpenPopover(nextOpen ? "dest" : null)
+                  }
+                />
+              </div>
             </div>
 
-            <div className="px-3 py-2 lg:px-4 lg:py-2 lg:border-r lg:border-white/20">
-              <label
-                htmlFor="hero-to"
-                className="block text-[12px] font-semibold text-white/90"
-              >
-                Tujuan
-              </label>
-              <input
-                id="hero-to"
-                name="to"
-                type="text"
-                value={destination}
-                onChange={(event) => setDestination(event.target.value)}
-                placeholder="Bajo / Bali / Jogja"
-                className="mt-0.5 w-full bg-transparent text-[14px] font-medium text-white placeholder:text-white/70 focus-visible:outline-white rounded"
-              />
+            {/* Secondary controls: Durasi, Peserta, Gaya Menginap */}
+            <div className="grid grid-cols-3 lg:contents gap-2">
+              {/* Durasi popover */}
+              <div className="relative px-3 py-2 lg:px-3.5 lg:py-2 rounded-xl bg-white/[0.06] lg:bg-transparent lg:rounded-none lg:border-r lg:border-white/20">
+                <span className="block text-[12px] font-semibold text-white/90">
+                  Durasi
+                </span>
+                <button
+                  type="button"
+                  aria-expanded={openPopover === "days"}
+                  onClick={() =>
+                    setOpenPopover((prev) => (prev === "days" ? null : "days"))
+                  }
+                  className="mt-0.5 flex w-full items-center justify-between gap-1 text-left text-[14px] font-semibold text-white tabular-nums rounded"
+                >
+                  <span className="truncate">{formatDurationBadge(days)}</span>
+                  <ChevronDownGlyph className="w-3.5 h-3.5 shrink-0 text-white/75" />
+                </button>
+
+                {openPopover === "days" && (
+                  <div className="absolute left-0 top-full mt-2.5 w-[260px] z-[70] rounded-2xl border border-[#E6E2DA] bg-[#FFFFFF] p-4 text-[#181818] shadow-[0_20px_50px_rgba(24,24,24,0.18)]">
+                    <p className="text-[12px] font-semibold text-[#6B6B6B]">
+                      Pilih cepat
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {DURATION_CHIPS.map((chip) => {
+                        const active = days === chip.days;
+                        return (
+                          <button
+                            key={chip.days}
+                            type="button"
+                            onClick={() => {
+                              setDays(chip.days);
+                              setOpenPopover(null);
+                            }}
+                            className={`min-h-[34px] rounded-full border px-3 text-[12px] font-semibold tabular-nums transition-colors ${
+                              active
+                                ? "border-[#14453D] bg-[#14453D] text-white"
+                                : "border-[#E6E2DA] bg-[#F8F7F4] text-[#181818] hover:border-[#14453D]/40"
+                            }`}
+                          >
+                            {chip.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="mt-4 pt-3 border-t border-[#E6E2DA] flex items-center justify-between">
+                      <div>
+                        <p className="text-[13px] font-semibold text-[#181818]">
+                          Atur hari
+                        </p>
+                        <p className="text-[11px] text-[#6B6B6B] tabular-nums">
+                          {formatDurationBadge(days)}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          aria-label="Kurangi jumlah hari"
+                          disabled={days <= 1}
+                          onClick={() => setDays((d) => Math.max(1, d - 1))}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#E6E2DA] bg-[#F8F7F4] text-[#181818] hover:border-[#181818]/40 disabled:opacity-40"
+                        >
+                          <MinusGlyph className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="w-6 text-center text-[14px] font-bold tabular-nums">
+                          {days}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Tambah jumlah hari"
+                          disabled={days >= 14}
+                          onClick={() => setDays((d) => Math.min(14, d + 1))}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#E6E2DA] bg-[#F8F7F4] text-[#181818] hover:border-[#181818]/40 disabled:opacity-40"
+                        >
+                          <PlusGlyph className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Peserta stepper popover */}
+              <div className="relative px-3 py-2 lg:px-3.5 lg:py-2 rounded-xl bg-white/[0.06] lg:bg-transparent lg:rounded-none lg:border-r lg:border-white/20">
+                <span className="block text-[12px] font-semibold text-white/90">
+                  Peserta
+                </span>
+                <button
+                  type="button"
+                  aria-expanded={openPopover === "pax"}
+                  onClick={() =>
+                    setOpenPopover((prev) => (prev === "pax" ? null : "pax"))
+                  }
+                  className="mt-0.5 flex w-full items-center justify-between gap-1 text-left text-[14px] font-semibold text-white tabular-nums rounded"
+                >
+                  <span className="truncate">{pax} org</span>
+                  <ChevronDownGlyph className="w-3.5 h-3.5 shrink-0 text-white/75" />
+                </button>
+
+                {openPopover === "pax" && (
+                  <div className="absolute left-1/2 -translate-x-1/2 lg:left-0 lg:translate-x-0 top-full mt-2.5 w-[230px] z-[70] rounded-2xl border border-[#E6E2DA] bg-[#FFFFFF] p-4 text-[#181818] shadow-[0_20px_50px_rgba(24,24,24,0.18)]">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <p className="text-[13px] font-semibold text-[#181818]">
+                          Jumlah peserta
+                        </p>
+                        <p className="text-[11px] text-[#6B6B6B]">
+                          Maks. 12 orang
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          aria-label="Kurangi peserta"
+                          disabled={pax <= 1}
+                          onClick={() => setPax((p) => Math.max(1, p - 1))}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#E6E2DA] bg-[#F8F7F4] text-[#181818] hover:border-[#181818]/40 disabled:opacity-40"
+                        >
+                          <MinusGlyph className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="w-6 text-center text-[14px] font-bold tabular-nums">
+                          {pax}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Tambah peserta"
+                          disabled={pax >= 12}
+                          onClick={() => setPax((p) => Math.min(12, p + 1))}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#E6E2DA] bg-[#F8F7F4] text-[#181818] hover:border-[#181818]/40 disabled:opacity-40"
+                        >
+                          <PlusGlyph className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Gaya menginap chip popover */}
+              <div className="relative px-3 py-2 lg:px-3.5 lg:py-2 rounded-xl bg-white/[0.06] lg:bg-transparent lg:rounded-none">
+                <span className="block text-[12px] font-semibold text-white/90">
+                  Menginap
+                </span>
+                <button
+                  type="button"
+                  aria-expanded={openPopover === "stay"}
+                  onClick={() =>
+                    setOpenPopover((prev) => (prev === "stay" ? null : "stay"))
+                  }
+                  className="mt-0.5 flex w-full items-center justify-between gap-1 text-left text-[14px] font-semibold text-white rounded"
+                >
+                  <span className="truncate">{activeStayOption.label}</span>
+                  <ChevronDownGlyph className="w-3.5 h-3.5 shrink-0 text-white/75" />
+                </button>
+
+                {openPopover === "stay" && (
+                  <div className="absolute right-0 top-full mt-2.5 w-[240px] z-[70] rounded-2xl border border-[#E6E2DA] bg-[#FFFFFF] p-2.5 text-[#181818] shadow-[0_20px_50px_rgba(24,24,24,0.18)] space-y-1">
+                    {STAY_OPTIONS.map((opt) => {
+                      const active = stay === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => {
+                            setStay(opt.value);
+                            setOpenPopover(null);
+                          }}
+                          className={`flex w-full flex-col rounded-xl px-3 py-2 text-left transition-colors ${
+                            active
+                              ? "bg-[#14453D] text-white"
+                              : "hover:bg-[#F8F7F4] text-[#181818]"
+                          }`}
+                        >
+                          <span className="text-[13px] font-semibold">
+                            {opt.label}
+                          </span>
+                          <span
+                            className={`text-[11px] ${
+                              active ? "text-white/80" : "text-[#6B6B6B]"
+                            }`}
+                          >
+                            {opt.hint}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
 
-            <div className="px-3 py-2 lg:px-4 lg:py-2 lg:border-r lg:border-white/20">
-              <label
-                htmlFor="hero-days"
-                className="block text-[12px] font-semibold text-white/90"
-              >
-                Durasi
-              </label>
-              <select
-                id="hero-days"
-                name="days"
-                value={days}
-                onChange={(event) => setDays(event.target.value)}
-                className="mt-0.5 w-full bg-transparent text-[14px] font-medium text-white focus-visible:outline-white rounded"
-              >
-                <option value="2" className="text-[#181818] bg-white">
-                  2 hari (Weekend)
-                </option>
-                <option value="3" className="text-[#181818] bg-white">
-                  3 hari 2 malam
-                </option>
-                <option value="4" className="text-[#181818] bg-white">
-                  4 hari 3 malam
-                </option>
-                <option value="5" className="text-[#181818] bg-white">
-                  5 hari 4 malam
-                </option>
-                <option value="7" className="text-[#181818] bg-white">
-                  7 hari 6 malam
-                </option>
-              </select>
-            </div>
-
-            <div className="px-3 py-2 lg:px-4 lg:py-2 lg:border-r lg:border-white/20">
-              <label
-                htmlFor="hero-pax"
-                className="block text-[12px] font-semibold text-white/90"
-              >
-                Peserta
-              </label>
-              <select
-                id="hero-pax"
-                name="pax"
-                value={pax}
-                onChange={(event) => setPax(event.target.value)}
-                className="mt-0.5 w-full bg-transparent text-[14px] font-medium text-white focus-visible:outline-white rounded"
-              >
-                <option value="1" className="text-[#181818] bg-white">
-                  1 orang (Solo)
-                </option>
-                <option value="2" className="text-[#181818] bg-white">
-                  2 orang
-                </option>
-                <option value="4" className="text-[#181818] bg-white">
-                  4 teman
-                </option>
-                <option value="6" className="text-[#181818] bg-white">
-                  6 teman
-                </option>
-                <option value="8" className="text-[#181818] bg-white">
-                  8 teman
-                </option>
-              </select>
-            </div>
-
-            <div className="px-3 py-2 lg:px-4 lg:py-2">
-              <label
-                htmlFor="hero-stay"
-                className="block text-[12px] font-semibold text-white/90"
-              >
-                Gaya Menginap
-              </label>
-              <select
-                id="hero-stay"
-                name="stay"
-                value={stay}
-                onChange={(event) => setStay(event.target.value)}
-                className="mt-0.5 w-full bg-transparent text-[14px] font-medium text-white focus-visible:outline-white rounded"
-              >
-                <option value="backpacker" className="text-[#181818] bg-white">
-                  Backpacker
-                </option>
-                <option value="budget" className="text-[#181818] bg-white">
-                  Budget
-                </option>
-                <option value="mid" className="text-[#181818] bg-white">
-                  Nyaman (Mid)
-                </option>
-                <option value="resort" className="text-[#181818] bg-white">
-                  Resort
-                </option>
-              </select>
-            </div>
-
-            <div className="sm:col-span-2 lg:col-span-1 pt-1 lg:pt-0 lg:pl-2">
+            <div className="pt-1 lg:pt-0 lg:pl-2">
               <button
                 type="submit"
-                className="inline-flex w-full lg:w-auto min-h-[48px] items-center justify-center gap-2 rounded-full bg-white px-6 text-[14px] font-bold text-[#181818] hover:bg-[#F8F7F4] active:scale-[0.98] transition-all whitespace-nowrap"
+                disabled={isSameCity}
+                className="inline-flex w-full lg:w-auto min-h-[48px] items-center justify-center gap-2 rounded-full bg-white px-6 text-[14px] font-bold text-[#181818] hover:bg-[#F8F7F4] active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed transition-all whitespace-nowrap"
               >
                 <span>Susun trip</span>
                 <ArrowRightGlyph className="w-4 h-4 shrink-0" />
               </button>
             </div>
           </div>
+
+          {(isSameCity || validationError) && (
+            <p
+              role="alert"
+              className="mt-2 rounded-xl bg-[#B14D31]/90 px-3.5 py-2 text-[12px] font-semibold text-white"
+            >
+              {validationError ?? "Kota asal dan tujuan tidak boleh sama."}
+            </p>
+          )}
         </form>
       </div>
     </section>

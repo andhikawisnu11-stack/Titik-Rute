@@ -158,10 +158,13 @@ export function RouteTemplatesSection({
           <div className="w-full md:w-[270px] shrink-0">
             <OriginSelector
               id="templates-origin"
+              mode="origin"
               label="Kota asal (opsional)"
               value={origin}
               onChange={setOrigin}
-              mode="local"
+              enableRemoteSearch={false}
+              showSubBadge
+              align="right"
               placeholder="Pilih kota asal..."
             />
           </div>

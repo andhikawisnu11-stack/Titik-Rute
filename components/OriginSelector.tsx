@@ -1,25 +1,56 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   ORIGIN_HUBS,
-  createCustomOrigin,
   findNearestOriginHub,
+  getPopularOriginHubs,
+  searchOriginHubs,
   type IslandGroup,
+  type OriginHub,
 } from "@/lib/data/origin-hubs";
-import { saveOriginPreference } from "@/lib/storage/origin-preference";
-import { TIMEZONE_OPTIONS, getShortTimezone } from "@/lib/timezone";
+import {
+  loadRecentLocations,
+  pushRecentLocation,
+  saveOriginPreference,
+} from "@/lib/storage/origin-preference";
+import { getShortTimezone } from "@/lib/timezone";
 import type { FuelRegionKey, IanaTimezone, TripOrigin } from "@/lib/types/trip";
-import { CloseGlyph, PinGlyph } from "./Icons";
+import {
+  CloseGlyph,
+  GpsTargetGlyph,
+  PinGlyph,
+  PlaneGlyph,
+  SearchGlyph,
+  TrainGlyph,
+} from "./Icons";
 
-interface OriginSelectorProps {
+export interface LocationPickerProps {
+  mode?: "origin" | "destination";
   label?: string;
   value: TripOrigin | null;
-  onChange: (origin: TripOrigin | null) => void;
-  mode?: "local" | "db";
+  onChange: (location: TripOrigin | null) => void;
+  /** Keep false on `/` so the landing page makes zero database requests. */
+  enableRemoteSearch?: boolean;
   variant?: "light" | "hero";
   placeholder?: string;
   id?: string;
+  align?: "left" | "right";
+  allowClear?: boolean;
+  /** Optional controlled open state for auto-advance flows (e.g. Hero bar). */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  /** Called immediately after a user picks an item (not on clear). */
+  onPick?: (location: OriginHub) => void;
+  /** Optional compact helper shown when value is selected (e.g. airport code / TZ). */
+  showSubBadge?: boolean;
 }
 
 function guessFuelRegion(tz: IanaTimezone): FuelRegionKey {
@@ -51,76 +82,188 @@ function guessIslandFromProvince(province: string, tz: IanaTimezone): IslandGrou
   return "jawa";
 }
 
-export function OriginSelector({
-  label = "Berangkat dari",
+function formatSubtitle(hub: OriginHub): string {
+  const parts: string[] = [hub.province];
+  if (hub.nearest_airport_iata) {
+    parts.push(`Bandara ${hub.nearest_airport_iata}`);
+  } else if (hub.nearest_station_name) {
+    parts.push(`Stasiun ${hub.nearest_station_name}`);
+  }
+  return parts.join(" · ");
+}
+
+function formatRightBadge(hub: OriginHub): string {
+  const tz = getShortTimezone(hub.timezone);
+  if (hub.nearest_airport_iata) {
+    return `${hub.nearest_airport_iata} · ${tz}`;
+  }
+  return tz;
+}
+
+function renderModeIcon(hub: OriginHub, className = "w-4 h-4") {
+  if (hub.nearest_airport_iata) {
+    return <PlaneGlyph className={className} />;
+  }
+  if (hub.nearest_station_name) {
+    return <TrainGlyph className={className} />;
+  }
+  return <PinGlyph className={className} />;
+}
+
+function HighlightMatch({ text, query }: { text: string; query: string }): ReactNode {
+  const q = query.trim();
+  if (!q) return text;
+  const lowerText = text.toLowerCase();
+  const lowerQ = q.toLowerCase();
+  const idx = lowerText.indexOf(lowerQ);
+  if (idx === -1) return text;
+
+  const before = text.slice(0, idx);
+  const match = text.slice(idx, idx + q.length);
+  const after = text.slice(idx + q.length);
+
+  return (
+    <>
+      {before}
+      <strong className="font-bold text-[#14453D]">{match}</strong>
+      {after}
+    </>
+  );
+}
+
+export function LocationPicker({
+  mode = "origin",
+  label,
   value,
   onChange,
-  mode = "local",
+  enableRemoteSearch = false,
   variant = "light",
-  placeholder = "Pilih kota asal...",
+  placeholder,
   id,
-}: OriginSelectorProps) {
+  align = "left",
+  allowClear = true,
+  open: controlledOpen,
+  onOpenChange,
+  onPick,
+  showSubBadge = false,
+}: LocationPickerProps) {
   const generatedId = useId();
   const inputId = id ?? generatedId;
   const listboxId = useId();
   const containerRef = useRef<HTMLDivElement>(null);
+  const desktopInputRef = useRef<HTMLInputElement>(null);
+  const mobileInputRef = useRef<HTMLInputElement>(null);
 
-  const [query, setQuery] = useState(value?.name ?? "");
-  const [open, setOpen] = useState(false);
-  const [dbResults, setDbResults] = useState<TripOrigin[]>([]);
-  const [loadingDb, setLoadingDb] = useState(false);
-  const [geoStatus, setGeoStatus] = useState<string | null>(null);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const isOpen = controlledOpen ?? uncontrolledOpen;
+
+  const setOpen = (next: boolean) => {
+    if (controlledOpen === undefined) {
+      setUncontrolledOpen(next);
+    }
+    onOpenChange?.(next);
+  };
+
+  const [query, setQuery] = useState("");
+  const [recentItems, setRecentItems] = useState<OriginHub[]>([]);
+  const [remoteResults, setRemoteResults] = useState<OriginHub[]>([]);
+  const [loadingRemote, setLoadingRemote] = useState(false);
   const [geoBusy, setGeoBusy] = useState(false);
-  const [manualMode, setManualMode] = useState(false);
-  const [manualTz, setManualTz] = useState<IanaTimezone>("Asia/Jakarta");
+  const [geoStatus, setGeoStatus] = useState<string | null>(null);
+  const [activeIndex, setActiveIndex] = useState(-1);
 
+  const effectiveLabel =
+    label ?? (mode === "origin" ? "Berangkat dari" : "Tujuan");
+  const effectivePlaceholder =
+    placeholder ??
+    (mode === "origin" ? "Pilih kota asal..." : "Pilih kota tujuan...");
+
+  const popularHubs = useMemo(() => getPopularOriginHubs(), []);
+
+  // Load recents and focus the appropriate input whenever opened.
   useEffect(() => {
+    if (!isOpen) return;
     const frame = window.requestAnimationFrame(() => {
-      setQuery(value?.name ?? "");
+      setRecentItems(loadRecentLocations(mode));
+      setQuery("");
+      setRemoteResults([]);
+      setGeoStatus(null);
+      setActiveIndex(-1);
+
+      const isMobile = window.innerWidth < 768;
+      if (isMobile) {
+        mobileInputRef.current?.focus();
+      } else {
+        desktopInputRef.current?.focus();
+      }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [value?.name]);
+  }, [isOpen, mode]);
 
+  // Close desktop dropdown on outside click.
   useEffect(() => {
+    if (!isOpen) return;
     const onOutside = (event: MouseEvent) => {
       if (
         containerRef.current &&
         !containerRef.current.contains(event.target as Node)
       ) {
         setOpen(false);
-        setManualMode(false);
+      }
+    };
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpen(false);
       }
     };
     document.addEventListener("mousedown", onOutside);
-    return () => document.removeEventListener("mousedown", onOutside);
-  }, []);
+    document.addEventListener("keydown", onEscape);
+    return () => {
+      document.removeEventListener("mousedown", onOutside);
+      document.removeEventListener("keydown", onEscape);
+    };
+  });
 
+  // Lock background scroll only while mobile full-screen sheet is open.
+  useEffect(() => {
+    if (!isOpen) return;
+    if (typeof window === "undefined" || window.innerWidth >= 768) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isOpen]);
+
+  // Instant curated client search.
   const localMatches = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return ORIGIN_HUBS.slice(0, 12);
-    return ORIGIN_HUBS.filter(
-      (h) =>
-        h.name.toLowerCase().includes(q) ||
-        h.province.toLowerCase().includes(q) ||
-        h.island_group.toLowerCase().includes(q) ||
-        (h.nearest_airport_iata?.toLowerCase().includes(q) ?? false)
-    ).slice(0, 15);
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+    return searchOriginHubs(trimmed, 16);
   }, [query]);
 
-  // DB mode search with debounce and seamless fallback to curated hubs.
+  // Optional debounced remote search across all 514 kab/kota when enabled.
   useEffect(() => {
-    if (mode !== "db") return;
+    if (!enableRemoteSearch || !isOpen) return;
     const trimmed = query.trim();
-    if (trimmed.length < 2 || !open) return;
+    if (trimmed.length < 2) {
+      const clearFrame = window.requestAnimationFrame(() => {
+        setRemoteResults([]);
+        setLoadingRemote(false);
+      });
+      return () => window.cancelAnimationFrame(clearFrame);
+    }
 
+    const controller = new AbortController();
     const timer = window.setTimeout(async () => {
-      setLoadingDb(true);
+      setLoadingRemote(true);
       try {
         const res = await fetch(
-          `/api/regions/search?type=kab&q=${encodeURIComponent(trimmed)}`
+          `/api/regions/search?type=kab&q=${encodeURIComponent(trimmed)}`,
+          { signal: controller.signal }
         );
         if (!res.ok) {
-          setDbResults([]);
+          setRemoteResults([]);
           return;
         }
         const json = (await res.json()) as {
@@ -136,7 +279,7 @@ export function OriginSelector({
           }[];
         };
 
-        const mapped: TripOrigin[] = (json.results ?? []).map((r) => {
+        const mapped: OriginHub[] = (json.results ?? []).map((r) => {
           const tz = (
             r.timezone === "Asia/Makassar" || r.timezone === "Asia/Jayapura"
               ? r.timezone
@@ -158,34 +301,73 @@ export function OriginSelector({
             nearest_airport_iata:
               r.airportIata ?? matchingHub?.nearest_airport_iata ?? null,
             nearest_station_name: matchingHub?.nearest_station_name ?? null,
+            aliases: matchingHub?.aliases,
+            is_popular: matchingHub?.is_popular,
           };
         });
-        setDbResults(mapped);
-      } catch {
-        setDbResults([]);
+        setRemoteResults(mapped);
+      } catch (err) {
+        if ((err as { name?: string })?.name !== "AbortError") {
+          setRemoteResults([]);
+        }
       } finally {
-        setLoadingDb(false);
+        setLoadingRemote(false);
       }
     }, 250);
 
-    return () => window.clearTimeout(timer);
-  }, [mode, query, open]);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [enableRemoteSearch, isOpen, query]);
 
-  const displayedOptions =
-    mode === "db" && dbResults.length > 0 ? dbResults : localMatches;
+  const hasQuery = query.trim().length > 0;
 
-  const commitOrigin = (next: TripOrigin | null) => {
-    saveOriginPreference(next);
-    onChange(next);
-    setQuery(next?.name ?? "");
-    setOpen(false);
-    setManualMode(false);
+  const mergedResults = useMemo(() => {
+    if (!hasQuery) return [];
+    const seen = new Set<string>();
+    const out: OriginHub[] = [];
+    for (const item of [...localMatches, ...remoteResults]) {
+      const key = item.code.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(item);
+    }
+    return out.slice(0, 18);
+  }, [hasQuery, localMatches, remoteResults]);
+
+  // Flat list of keyboard-navigable rows depending on empty vs typing state.
+  const navigableItems = useMemo(() => {
+    if (hasQuery) return mergedResults;
+    const seen = new Set<string>();
+    const combined: OriginHub[] = [];
+    for (const item of [...recentItems, ...popularHubs]) {
+      if (seen.has(item.code)) continue;
+      seen.add(item.code);
+      combined.push(item);
+    }
+    return combined;
+  }, [hasQuery, mergedResults, recentItems, popularHubs]);
+
+  const commitLocation = (hub: OriginHub | null) => {
+    if (mode === "origin") {
+      saveOriginPreference(hub);
+    } else if (hub) {
+      pushRecentLocation("destination", hub);
+    }
+    onChange(hub);
+    setQuery("");
+    setActiveIndex(-1);
     setGeoStatus(null);
+    setOpen(false);
+    if (hub) {
+      onPick?.(hub);
+    }
   };
 
   const handleUseLocation = () => {
     if (typeof navigator === "undefined" || !navigator.geolocation) {
-      setGeoStatus("Browser tidak mendukung deteksi lokasi otomatis.");
+      setGeoStatus("Perangkat belum mendukung deteksi lokasi.");
       return;
     }
 
@@ -198,22 +380,229 @@ export function OriginSelector({
           pos.coords.latitude,
           pos.coords.longitude
         );
-        commitOrigin(nearest);
         setGeoBusy(false);
+        commitLocation(nearest);
       },
       (err) => {
         setGeoBusy(false);
         if (err.code === err.PERMISSION_DENIED) {
-          setGeoStatus("Izin lokasi ditolak. Pilih kota asal secara manual.");
+          setGeoStatus("Izin lokasi ditolak. Pilih kota langsung dari daftar.");
         } else {
-          setGeoStatus("Lokasi belum bisa dideteksi. Coba ketik nama kota.");
+          setGeoStatus("Lokasi belum bisa dibaca. Coba ketik nama kota.");
         }
       },
       { enableHighAccuracy: false, timeout: 7000 }
     );
   };
 
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setOpen(false);
+      return;
+    }
+    if (!isOpen && (event.key === "ArrowDown" || event.key === "Enter")) {
+      setOpen(true);
+      return;
+    }
+    if (navigableItems.length === 0) return;
+
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % navigableItems.length);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setActiveIndex((prev) =>
+        prev <= 0 ? navigableItems.length - 1 : prev - 1
+      );
+    } else if (event.key === "Enter") {
+      if (activeIndex >= 0 && navigableItems[activeIndex]) {
+        event.preventDefault();
+        commitLocation(navigableItems[activeIndex]);
+      } else if (hasQuery && mergedResults.length > 0) {
+        event.preventDefault();
+        commitLocation(mergedResults[0]);
+      }
+    }
+  };
+
   const isHero = variant === "hero";
+  const valueBadge = value ? formatRightBadge(value as OriginHub) : null;
+  const desktopInputDisplay = isOpen ? query : value?.name ?? "";
+
+  const renderResultRow = (
+    hub: OriginHub,
+    indexInNav: number,
+    showHighlight: boolean
+  ) => {
+    const isSelected = value?.code === hub.code;
+    const isHighlighted = indexInNav === activeIndex;
+    return (
+      <li
+        key={`${showHighlight ? "s" : "r"}-${hub.code}`}
+        role="option"
+        aria-selected={isSelected}
+      >
+        <button
+          type="button"
+          onMouseEnter={() => setActiveIndex(indexInNav)}
+          onClick={() => commitLocation(hub)}
+          className={`flex w-full min-h-[52px] items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition-colors ${
+            isHighlighted
+              ? "bg-[#F8F7F4]"
+              : isSelected
+              ? "bg-[#14453D]/[0.07]"
+              : "hover:bg-[#F8F7F4]"
+          }`}
+        >
+          <span
+            className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
+              isSelected
+                ? "border-[#14453D]/30 bg-[#14453D]/10 text-[#14453D]"
+                : "border-[#E6E2DA] bg-[#F8F7F4] text-[#14453D]"
+            }`}
+          >
+            {renderModeIcon(hub, "w-4 h-4")}
+          </span>
+
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-[14px] font-semibold text-[#181818] leading-snug">
+              {showHighlight ? (
+                <HighlightMatch text={hub.name} query={query} />
+              ) : (
+                hub.name
+              )}
+            </p>
+            <p className="truncate text-[12px] text-[#6B6B6B] leading-snug">
+              {showHighlight ? (
+                <HighlightMatch text={formatSubtitle(hub)} query={query} />
+              ) : (
+                formatSubtitle(hub)
+              )}
+            </p>
+          </div>
+
+          <span className="shrink-0 rounded-full border border-[#E6E2DA] bg-[#FFFFFF] px-2.5 py-0.5 text-[11px] font-semibold text-[#181818] tabular-nums whitespace-nowrap">
+            {formatRightBadge(hub)}
+          </span>
+        </button>
+      </li>
+    );
+  };
+
+  const renderPanelContent = (isMobileSheet: boolean) => (
+    <div
+      className={
+        isMobileSheet
+          ? "flex-1 overflow-y-auto px-4 pb-6 pt-3 space-y-4"
+          : "max-h-[400px] overflow-y-auto p-2.5 space-y-3"
+      }
+    >
+      {!hasQuery && (
+        <>
+          {mode === "origin" && (
+            <div>
+              <button
+                type="button"
+                onClick={handleUseLocation}
+                disabled={geoBusy}
+                className="flex min-h-[46px] w-full items-center gap-2.5 rounded-xl border border-[#14453D]/25 bg-[#14453D]/[0.06] px-3.5 text-[13px] font-semibold text-[#14453D] hover:bg-[#14453D]/[0.12] disabled:opacity-60 transition-colors"
+              >
+                <GpsTargetGlyph className="w-4 h-4 shrink-0" />
+                <span>
+                  {geoBusy
+                    ? "Mencari kota terdekat..."
+                    : "Gunakan lokasi saat ini"}
+                </span>
+              </button>
+              {geoStatus && (
+                <p className="mt-1.5 px-1 text-[12px] font-medium text-[#B14D31]">
+                  {geoStatus}
+                </p>
+              )}
+            </div>
+          )}
+
+          {recentItems.length > 0 && (
+            <div>
+              <p className="px-2 pb-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6B6B6B]">
+                Terakhir dipilih
+              </p>
+              <ul className="space-y-0.5">
+                {recentItems.map((hub) => {
+                  const navIdx = navigableItems.findIndex(
+                    (item) => item.code === hub.code
+                  );
+                  return renderResultRow(hub, navIdx, false);
+                })}
+              </ul>
+            </div>
+          )}
+
+          <div>
+            <p className="px-2 pb-2 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6B6B6B]">
+              Populer di Indonesia
+            </p>
+            <div className="flex flex-wrap gap-1.5 px-1">
+              {popularHubs.map((hub) => {
+                const isSelected = value?.code === hub.code;
+                return (
+                  <button
+                    key={`chip-${hub.code}`}
+                    type="button"
+                    onClick={() => commitLocation(hub)}
+                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition-colors ${
+                      isSelected
+                        ? "border-[#14453D] bg-[#14453D] text-white"
+                        : "border-[#E6E2DA] bg-[#F8F7F4] text-[#181818] hover:border-[#14453D]/45 hover:bg-[#FFFFFF]"
+                    }`}
+                  >
+                    <span>{hub.name}</span>
+                    {hub.nearest_airport_iata && (
+                      <span
+                        className={`text-[10px] font-medium tabular-nums ${
+                          isSelected ? "text-white/80" : "text-[#6B6B6B]"
+                        }`}
+                      >
+                        {hub.nearest_airport_iata}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </>
+      )}
+
+      {hasQuery && (
+        <div>
+          {loadingRemote && (
+            <p className="px-3 pb-2 text-[12px] text-[#6B6B6B]">
+              Mencari kota lain di Indonesia...
+            </p>
+          )}
+
+          {mergedResults.length > 0 ? (
+            <ul className="space-y-0.5" role="presentation">
+              {mergedResults.map((hub, idx) => renderResultRow(hub, idx, true))}
+            </ul>
+          ) : (
+            !loadingRemote && (
+              <div className="px-4 py-8 text-center">
+                <p className="text-[14px] font-semibold text-[#181818]">
+                  Kota tidak ditemukan
+                </p>
+                <p className="mt-1 text-[12px] text-[#6B6B6B] max-w-[260px] mx-auto leading-relaxed">
+                  Kota tidak ditemukan, coba nama kabupaten atau provinsi lain.
+                </p>
+              </div>
+            )
+          )}
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <div ref={containerRef} className="relative">
@@ -224,165 +613,182 @@ export function OriginSelector({
             isHero ? "text-white/90" : "text-[#181818]"
           }`}
         >
-          {label}
+          {effectiveLabel}
         </label>
-        {value && (
-          <button
-            type="button"
-            onClick={() => commitOrigin(null)}
-            aria-label="Hapus pilihan kota asal"
-            className={`text-[11px] font-medium hover:underline ${
-              isHero ? "text-white/80" : "text-[#6B6B6B]"
+        {showSubBadge && valueBadge && (
+          <span
+            className={`text-[11px] font-semibold tabular-nums ${
+              isHero ? "text-white/80" : "text-[#14453D]"
             }`}
           >
-            Hapus
-          </button>
+            {valueBadge}
+          </span>
         )}
       </div>
 
-      <div className="relative mt-0.5 flex items-center">
+      {/* Desktop interactive combobox */}
+      <div className="relative mt-0.5 hidden md:flex items-center">
         <input
+          ref={desktopInputRef}
           id={inputId}
           type="text"
           role="combobox"
-          aria-expanded={open}
+          autoComplete="off"
+          aria-expanded={isOpen}
           aria-controls={listboxId}
           aria-autocomplete="list"
-          value={query}
+          value={desktopInputDisplay}
           onFocus={() => setOpen(true)}
+          onClick={() => setOpen(true)}
           onChange={(event) => {
             setQuery(event.target.value);
-            setOpen(true);
-            setManualMode(false);
+            setActiveIndex(0);
+            if (!isOpen) setOpen(true);
           }}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              setOpen(false);
-              setManualMode(false);
-            }
-          }}
-          placeholder={placeholder}
+          onKeyDown={handleKeyDown}
+          placeholder={isOpen && value ? value.name : effectivePlaceholder}
           className={
             isHero
-              ? "w-full bg-transparent text-[14px] font-medium text-white placeholder:text-white/70 focus-visible:outline-white rounded pr-6"
-              : "min-h-[42px] w-full rounded-xl border border-[#E6E2DA] bg-[#F8F7F4] px-3.5 pr-8 text-[14px] text-[#181818] placeholder:text-[#6B6B6B]"
+              ? "w-full bg-transparent text-[14px] font-semibold text-white placeholder:font-normal placeholder:text-white/75 focus-visible:outline-white rounded pr-7 truncate"
+              : "min-h-[42px] w-full rounded-xl border border-[#E6E2DA] bg-[#F8F7F4] px-3.5 pr-9 text-[14px] font-medium text-[#181818] placeholder:font-normal placeholder:text-[#6B6B6B] truncate"
           }
         />
-        {value && !isHero && (
+
+        {allowClear && value && (
           <button
             type="button"
-            aria-label="Kosongkan kota asal"
-            onClick={() => commitOrigin(null)}
-            className="absolute right-2 inline-flex h-6 w-6 items-center justify-center rounded-full text-[#6B6B6B] hover:bg-[#E6E2DA]"
+            aria-label={`Kosongkan ${effectiveLabel.toLowerCase()}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              commitLocation(null);
+            }}
+            className={`absolute right-1.5 inline-flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
+              isHero
+                ? "text-white/80 hover:bg-white/20 hover:text-white"
+                : "text-[#6B6B6B] hover:bg-[#E6E2DA] hover:text-[#181818]"
+            }`}
           >
             <CloseGlyph className="w-3.5 h-3.5" />
           </button>
         )}
       </div>
 
-      {open && (
+      {/* Mobile trigger button opening full-screen sheet */}
+      <div className="relative mt-0.5 flex md:hidden items-center">
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          aria-expanded={isOpen}
+          onClick={() => setOpen(true)}
+          className={
+            isHero
+              ? "flex w-full min-h-[34px] items-center justify-between gap-2 text-left rounded pr-7"
+              : "flex w-full min-h-[44px] items-center justify-between gap-2 rounded-xl border border-[#E6E2DA] bg-[#F8F7F4] px-3.5 pr-9 text-left"
+          }
+        >
+          <span
+            className={`truncate text-[14px] ${
+              value
+                ? isHero
+                  ? "font-semibold text-white"
+                  : "font-medium text-[#181818]"
+                : isHero
+                ? "font-normal text-white/75"
+                : "font-normal text-[#6B6B6B]"
+            }`}
+          >
+            {value ? value.name : effectivePlaceholder}
+          </span>
+        </button>
+
+        {allowClear && value && (
+          <button
+            type="button"
+            aria-label={`Kosongkan ${effectiveLabel.toLowerCase()}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              commitLocation(null);
+            }}
+            className={`absolute right-1 inline-flex h-7 w-7 items-center justify-center rounded-full ${
+              isHero
+                ? "text-white/80 hover:bg-white/20"
+                : "text-[#6B6B6B] hover:bg-[#E6E2DA]"
+            }`}
+          >
+            <CloseGlyph className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
+
+      {/* Desktop dropdown popover */}
+      {isOpen && (
         <div
           id={listboxId}
           role="listbox"
-          className="absolute left-0 right-0 sm:min-w-[290px] z-50 mt-2 rounded-2xl border border-[#E6E2DA] bg-[#FFFFFF] p-2 shadow-xl text-[#181818]"
+          className={`hidden md:block absolute top-full mt-2.5 w-[360px] lg:w-[390px] z-[70] rounded-2xl border border-[#E6E2DA] bg-[#FFFFFF] text-[#181818] shadow-[0_20px_50px_rgba(24,24,24,0.18)] ${
+            align === "right" ? "right-0" : "left-0"
+          }`}
         >
-          <button
-            type="button"
-            onClick={handleUseLocation}
-            disabled={geoBusy}
-            className="flex min-h-[40px] w-full items-center gap-2 rounded-xl bg-[#F8F7F4] border border-[#E6E2DA] px-3 text-[13px] font-semibold text-[#14453D] hover:bg-[#14453D]/10 disabled:opacity-60"
-          >
-            <PinGlyph className="w-3.5 h-3.5 shrink-0" />
-            <span>{geoBusy ? "Mencari kota terdekat..." : "Gunakan lokasiku"}</span>
-          </button>
+          {renderPanelContent(false)}
+        </div>
+      )}
 
-          {geoStatus && (
-            <p className="mt-1.5 px-2 text-[12px] text-[#B14D31]">{geoStatus}</p>
-          )}
+      {/* Mobile full-screen sheet */}
+      {isOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={mode === "origin" ? "Pilih Kota Asal" : "Pilih Tujuan"}
+          className="md:hidden fixed inset-0 z-[100] flex flex-col h-[100dvh] bg-[#FFFFFF] text-[#181818] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+        >
+          <div className="shrink-0 flex items-center justify-between gap-2 border-b border-[#E6E2DA] px-4 py-3">
+            <h2 className="text-[16px] font-bold text-[#181818]">
+              {mode === "origin" ? "Pilih Kota Asal" : "Pilih Tujuan"}
+            </h2>
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              aria-label="Tutup pencarian kota"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[#F8F7F4] text-[#181818] hover:bg-[#E6E2DA]"
+            >
+              <CloseGlyph className="w-5 h-5" />
+            </button>
+          </div>
 
-          {loadingDb && (
-            <p className="px-3 py-2 text-[12px] text-[#6B6B6B]">
-              Mencari di daftar kabupaten/kota...
-            </p>
-          )}
-
-          <ul className="mt-1.5 max-h-56 overflow-y-auto divide-y divide-[#E6E2DA]/60">
-            {displayedOptions.map((hub) => (
-              <li key={hub.code} role="option" aria-selected={value?.code === hub.code}>
+          <div className="shrink-0 px-4 pt-3 pb-2 border-b border-[#E6E2DA]/70">
+            <div className="relative flex items-center">
+              <SearchGlyph className="absolute left-3.5 w-4 h-4 text-[#6B6B6B] pointer-events-none" />
+              <input
+                ref={mobileInputRef}
+                type="search"
+                autoComplete="off"
+                value={query}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setActiveIndex(0);
+                }}
+                onKeyDown={handleKeyDown}
+                placeholder="Ketik kota, provinsi, atau kode bandara"
+                className="min-h-[46px] w-full rounded-xl border border-[#E6E2DA] bg-[#F8F7F4] pl-10 pr-10 text-[15px] text-[#181818] placeholder:text-[#6B6B6B]"
+              />
+              {query && (
                 <button
                   type="button"
-                  onClick={() => commitOrigin(hub)}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-[#F8F7F4]"
+                  aria-label="Hapus kata pencarian"
+                  onClick={() => setQuery("")}
+                  className="absolute right-2 inline-flex h-8 w-8 items-center justify-center rounded-full text-[#6B6B6B] hover:bg-[#E6E2DA]"
                 >
-                  <div className="min-w-0">
-                    <p className="text-[13px] font-semibold text-[#181818] truncate">
-                      {hub.name}
-                    </p>
-                    <p className="text-[11px] text-[#6B6B6B] truncate">
-                      {hub.province}
-                      {hub.nearest_airport_iata ? ` · ${hub.nearest_airport_iata}` : ""}
-                      {hub.nearest_station_name ? " · KAI" : ""}
-                    </p>
-                  </div>
-                  <span className="shrink-0 text-[11px] font-medium text-[#6B6B6B] tabular-nums">
-                    {getShortTimezone(hub.timezone)}
-                  </span>
+                  <CloseGlyph className="w-4 h-4" />
                 </button>
-              </li>
-            ))}
-
-            {displayedOptions.length === 0 && !loadingDb && (
-              <li className="px-3 py-3 text-[12px] text-[#6B6B6B]">
-                Kota belum ditemukan di daftar.
-              </li>
-            )}
-          </ul>
-
-          <div className="mt-1.5 pt-1.5 border-t border-[#E6E2DA]">
-            {!manualMode ? (
-              <button
-                type="button"
-                onClick={() => setManualMode(true)}
-                className="flex min-h-[38px] w-full items-center justify-center rounded-xl text-[12px] font-semibold text-[#14453D] hover:bg-[#F8F7F4]"
-              >
-                + Input kota manual
-              </button>
-            ) : (
-              <div className="space-y-2 p-1">
-                <p className="text-[12px] font-semibold text-[#181818]">
-                  Pakai nama kota: &ldquo;{query.trim() || "..."}&rdquo;
-                </p>
-                <div className="flex gap-2">
-                  <select
-                    aria-label="Zona waktu kota manual"
-                    value={manualTz}
-                    onChange={(event) =>
-                      setManualTz(event.target.value as IanaTimezone)
-                    }
-                    className="min-h-[36px] flex-1 rounded-lg border border-[#E6E2DA] bg-[#F8F7F4] px-2 text-[12px]"
-                  >
-                    {TIMEZONE_OPTIONS.map((tz) => (
-                      <option key={tz.value} value={tz.value}>
-                        {tz.short}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    disabled={!query.trim()}
-                    onClick={() =>
-                      commitOrigin(createCustomOrigin(query.trim(), manualTz))
-                    }
-                    className="min-h-[36px] rounded-lg bg-[#14453D] px-3 text-[12px] font-semibold text-white disabled:opacity-50"
-                  >
-                    Pakai
-                  </button>
-                </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
+
+          {renderPanelContent(true)}
         </div>
       )}
     </div>
   );
 }
+
+export const OriginSelector = LocationPicker;

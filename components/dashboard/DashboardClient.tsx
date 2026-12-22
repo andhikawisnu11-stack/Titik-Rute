@@ -279,10 +279,13 @@ export function DashboardClient({
           <div className="w-full sm:w-[270px]">
             <OriginSelector
               id="dashboard-origin"
+              mode="origin"
               label="Kota asal trip baru"
               value={origin}
               onChange={setOrigin}
-              mode="db"
+              enableRemoteSearch={true}
+              showSubBadge
+              align="right"
               placeholder="Pilih kota asal..."
             />
           </div>

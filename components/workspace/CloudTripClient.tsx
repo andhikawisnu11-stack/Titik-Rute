@@ -372,6 +372,7 @@ export function CloudTripClient({
             <div className="w-full lg:w-[270px] shrink-0">
               <OriginSelector
                 id="cloud-origin"
+                mode="origin"
                 label="Berangkat dari"
                 value={trip.origin ?? null}
                 onChange={(nextOrigin: TripOrigin | null) =>
@@ -381,7 +382,9 @@ export function CloudTripClient({
                     fuelRegion: nextOrigin?.fuel_region_key ?? prev.fuelRegion,
                   }))
                 }
-                mode="db"
+                enableRemoteSearch={true}
+                showSubBadge
+                align="right"
                 placeholder="Pilih kota asal..."
               />
             </div>

@@ -1,10 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import {
-  ORIGIN_HUBS,
-  resolveDestinationHub,
-} from "@/lib/data/origin-hubs";
+import { resolveDestinationHub } from "@/lib/data/origin-hubs";
 import {
   COST_TIERS,
   FUEL_TYPE_LABELS,
@@ -37,13 +34,14 @@ import type {
   TripOrigin,
   TripStorageCapabilities,
 } from "@/lib/types/trip";
-import { OriginSelector } from "../OriginSelector";
+import { LocationPicker } from "../OriginSelector";
 import {
   CheckGlyph,
   CopyGlyph,
   ExternalGlyph,
   PrintGlyph,
   ReceiptGlyph,
+  SwapGlyph,
   TrashGlyph,
 } from "../Icons";
 import type { UpgradeReason } from "./UpgradeModal";
@@ -73,18 +71,30 @@ export function BudgetTab({
     [trip.destination]
   );
 
-  const [destCode, setDestCode] = useState(destinationHub.code);
-  const selectedDest = useMemo(
-    () => ORIGIN_HUBS.find((h) => h.code === destCode) ?? destinationHub,
-    [destCode, destinationHub]
-  );
+  const [customDest, setCustomDest] = useState<TripOrigin | null>(null);
+  const [swapRotated, setSwapRotated] = useState(false);
+  const selectedDest = customDest ?? destinationHub;
 
   const activeOrigin = trip.origin ?? null;
+  const isSameCity = Boolean(activeOrigin && activeOrigin.code === selectedDest.code);
   const corridor = useMemo(
     () =>
       activeOrigin ? analyzeRouteCorridor(activeOrigin, selectedDest) : null,
     [activeOrigin, selectedDest]
   );
+
+  const handleSwapRoute = () => {
+    if (!activeOrigin) return;
+    const prevOrigin = activeOrigin;
+    const prevDest = selectedDest;
+    setCustomDest(prevOrigin);
+    setSwapRotated((prev) => !prev);
+    onUpdateTrip((prev) => ({
+      ...prev,
+      origin: prevDest,
+      fuelRegion: prevDest.fuel_region_key ?? prev.fuelRegion,
+    }));
+  };
 
   const [transportMode, setTransportMode] = useState<TransportMode>("pesawat");
   const [roundTrip, setRoundTrip] = useState(true);
@@ -482,9 +492,10 @@ export function BudgetTab({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <OriginSelector
+            <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] items-end gap-2">
+              <LocationPicker
                 id="est-origin"
+                mode="origin"
                 label="Kota asal"
                 value={activeOrigin}
                 onChange={(nextOrigin: TripOrigin | null) =>
@@ -494,31 +505,46 @@ export function BudgetTab({
                     fuelRegion: nextOrigin?.fuel_region_key ?? prev.fuelRegion,
                   }))
                 }
-                mode={capabilities.mode === "server" ? "db" : "local"}
+                enableRemoteSearch={capabilities.mode === "server"}
+                showSubBadge
                 placeholder="Pilih kota asal..."
               />
 
-              <div>
-                <label
-                  htmlFor="est-dest"
-                  className="block text-[12px] font-semibold text-[#181818]"
-                >
-                  Kota tujuan
-                </label>
-                <select
-                  id="est-dest"
-                  value={destCode}
-                  onChange={(event) => setDestCode(event.target.value)}
-                  className="mt-1 min-h-[42px] w-full rounded-xl border border-[#E6E2DA] bg-[#F8F7F4] px-3 text-[14px]"
-                >
-                  {ORIGIN_HUBS.map((hub) => (
-                    <option key={hub.code} value={hub.code}>
-                      {hub.name} ({hub.province})
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <button
+                type="button"
+                onClick={handleSwapRoute}
+                disabled={!activeOrigin}
+                aria-label="Tukar kota asal dan tujuan"
+                title="Tukar arah"
+                className="inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full border border-[#E6E2DA] bg-[#F8F7F4] text-[#181818] hover:border-[#14453D] hover:bg-[#14453D] hover:text-white disabled:opacity-40 transition-colors justify-self-center"
+              >
+                <SwapGlyph
+                  className={`w-4 h-4 transition-transform duration-300 ${
+                    swapRotated ? "rotate-180" : "rotate-0"
+                  }`}
+                />
+              </button>
+
+              <LocationPicker
+                id="est-dest"
+                mode="destination"
+                label="Kota tujuan"
+                value={selectedDest}
+                onChange={(nextDest: TripOrigin | null) =>
+                  setCustomDest(nextDest)
+                }
+                enableRemoteSearch={capabilities.mode === "server"}
+                showSubBadge
+                align="right"
+                placeholder="Pilih kota tujuan..."
+              />
             </div>
+
+            {isSameCity && (
+              <p className="rounded-xl bg-[#B14D31]/10 border border-[#B14D31]/30 px-3 py-2 text-[12px] font-medium text-[#B14D31]">
+                Kota asal dan tujuan sama. Pilih kota berbeda agar estimasi rute lebih akurat.
+              </p>
+            )}
 
             {corridor?.recommendedBadge && transportMode === "darat" && (
               <p className="rounded-xl bg-[#C45C3E]/12 border border-[#C45C3E]/30 px-3 py-2 text-[12px] font-medium text-[#B14D31]">

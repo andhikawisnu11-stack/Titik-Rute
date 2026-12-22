@@ -341,10 +341,13 @@ export function TripWorkspace({ adapter, initialQuery }: TripWorkspaceProps) {
             <div className="w-full lg:w-[270px] shrink-0">
               <OriginSelector
                 id="workspace-origin"
+                mode="origin"
                 label="Berangkat dari"
                 value={trip.origin ?? null}
                 onChange={handleOriginChange}
-                mode="local"
+                enableRemoteSearch={adapter.capabilities.mode === "server"}
+                showSubBadge
+                align="right"
                 placeholder="Pilih kota asal..."
               />
             </div>
