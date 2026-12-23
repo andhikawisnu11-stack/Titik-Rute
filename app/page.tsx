@@ -12,6 +12,7 @@ import {
   WeatherMapGlyph,
 } from "@/components/Icons";
 import { RouteTemplatesSection } from "@/components/RouteTemplatesSection";
+import { SpotCategoryExplorer } from "@/components/SpotCategoryExplorer";
 import { getAvailablePublicAssets } from "@/lib/assets";
 import { PRICING_PLANS } from "@/lib/config/pricing";
 import { getAllDestinations } from "@/lib/data/destinations";
@@ -228,6 +229,8 @@ export default function HomePage() {
         </section>
 
         <RouteTemplatesSection availableAssets={availableAssets} />
+
+        <SpotCategoryExplorer />
 
         {/* Pricing: 3 plans specified by PRD */}
         <section

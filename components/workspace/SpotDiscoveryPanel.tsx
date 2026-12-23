@@ -19,18 +19,20 @@ import {
 
 type SpotFilterKey =
   | "semua"
-  | "wajib"
+  | "wisata"
   | "kuliner"
   | "alam"
   | "budaya"
+  | "foto"
   | "oleh_oleh";
 
 const CATEGORY_FILTERS: { key: SpotFilterKey; label: string }[] = [
   { key: "semua", label: "Semua" },
-  { key: "wajib", label: "Wajib" },
+  { key: "wisata", label: "Wisata" },
   { key: "kuliner", label: "Kuliner" },
   { key: "alam", label: "Alam" },
   { key: "budaya", label: "Budaya" },
+  { key: "foto", label: "Foto" },
   { key: "oleh_oleh", label: "Oleh-oleh" },
 ];
 
@@ -99,6 +101,23 @@ export function SpotDiscoveryPanel({
     return Array.from(new Set(destination.spots.map((s) => s.area_cluster)));
   }, [destination]);
 
+  const categoryCounts = useMemo(() => {
+    const counts: Record<SpotFilterKey, number> = {
+      semua: destination?.spots.length ?? 0,
+      wisata: 0,
+      kuliner: 0,
+      alam: 0,
+      budaya: 0,
+      foto: 0,
+      oleh_oleh: 0,
+    };
+    if (!destination) return counts;
+    for (const spot of destination.spots) {
+      counts[spot.category] += 1;
+    }
+    return counts;
+  }, [destination]);
+
   const filteredSpots = useMemo(() => {
     if (!destination) return [];
     const q = search.trim().toLowerCase();
@@ -107,19 +126,13 @@ export function SpotDiscoveryPanel({
         if (clusterFilter !== "semua" && spot.area_cluster !== clusterFilter) {
           return false;
         }
-        if (catFilter === "wajib" && !spot.vibe_tags.includes("wajib")) {
-          return false;
-        }
-        if (
-          catFilter !== "semua" &&
-          catFilter !== "wajib" &&
-          spot.category !== catFilter
-        ) {
+        if (catFilter !== "semua" && spot.category !== catFilter) {
           return false;
         }
         if (q) {
+          const freeTag = spot.ticket_idr === 0 ? "gratis free" : "";
           const hay =
-            `${spot.name} ${spot.area_cluster} ${spot.short_desc} ${spot.insider_tip}`.toLowerCase();
+            `${spot.name} ${spot.area_cluster} ${spot.short_desc} ${spot.insider_tip} ${spot.best_time} ${spot.vibe_tags.join(" ")} ${freeTag}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -198,7 +211,7 @@ export function SpotDiscoveryPanel({
               type="search"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Cari tempat atau kuliner..."
+              placeholder='Cari "sunset", "bakso", "gratis"...'
               className="min-h-[38px] w-full rounded-xl border border-[#E6E2DA] bg-[#F8F7F4] pl-8 pr-3 text-[13px] text-[#181818] placeholder:text-[#6B6B6B]"
             />
           </div>
@@ -222,23 +235,31 @@ export function SpotDiscoveryPanel({
           </label>
         </div>
 
-        {/* Category Filter Pills */}
+        {/* Category Filter Pills with Counts */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
           {CATEGORY_FILTERS.map((cat) => {
             const active = catFilter === cat.key;
+            const count = categoryCounts[cat.key];
             return (
               <button
                 key={cat.key}
                 type="button"
                 aria-pressed={active}
                 onClick={() => setCatFilter(cat.key)}
-                className={`min-h-[30px] shrink-0 rounded-full border px-3 text-[12px] font-semibold transition-colors whitespace-nowrap ${
+                className={`inline-flex min-h-[30px] shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap tabular-nums ${
                   active
                     ? "border-[#181818] bg-[#181818] text-white"
                     : "border-[#E6E2DA] bg-[#F8F7F4] text-[#181818] hover:border-[#181818]/40"
                 }`}
               >
-                {cat.label}
+                <span>{cat.label}</span>
+                <span
+                  className={
+                    active ? "text-white/75" : "text-[#6B6B6B]"
+                  }
+                >
+                  {count}
+                </span>
               </button>
             );
           })}

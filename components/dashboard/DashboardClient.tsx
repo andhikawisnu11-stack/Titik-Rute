@@ -4,9 +4,11 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { createCloudTripAction } from "@/app/actions/trip-actions";
+import { findDestinationByKabOrName } from "@/lib/data/destinations";
 import { loadSavedOrigin } from "@/lib/storage/origin-preference";
 import { LocalTripAdapter } from "@/lib/storage/trip-adapter";
 import type { TripDraft, TripOrigin } from "@/lib/types/trip";
+import { DestinationCoverImage } from "../DestinationCoverImage";
 import { CloseGlyph, PlayGlyph, PlusGlyph } from "../Icons";
 import { OriginSelector } from "../OriginSelector";
 
@@ -238,31 +240,48 @@ export function DashboardClient({
           </div>
         ) : (
           <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-            {trips.map((trip) => (
-              <Link
-                key={trip.id}
-                href={`/trip/${trip.id}`}
-                className="group flex flex-col rounded-2xl bg-[#FFFFFF] border border-[#E6E2DA] p-5 hover:border-[#14453D] transition-colors"
-              >
-                <div className="flex items-center justify-between gap-2 text-[12px]">
-                  <span className="rounded-md bg-[#14453D]/10 px-2 py-0.5 font-semibold text-[#14453D] uppercase">
-                    {trip.tier.replace("_", " ")}
-                  </span>
-                  <span className="text-[#6B6B6B] tabular-nums">
-                    {trip.member_count}/{trip.max_members} org
-                  </span>
-                </div>
-                <h3 className="mt-3 text-[18px] font-bold text-[#181818] group-hover:text-[#14453D]">
-                  {trip.title}
-                </h3>
-                <p className="mt-1 text-[13px] text-[#6B6B6B] tabular-nums">
-                  {trip.destination} · {trip.days_count}H{Math.max(1, trip.days_count - 1)}M
-                </p>
-                <p className="mt-4 pt-3 border-t border-[#E6E2DA] text-[12px] font-semibold text-[#14453D]">
-                  Buka ruang kerja ({trip.role})
-                </p>
-              </Link>
-            ))}
+            {trips.map((trip) => {
+              const matched = findDestinationByKabOrName(trip.destination);
+              return (
+                <Link
+                  key={trip.id}
+                  href={`/trip/${trip.id}`}
+                  className="group flex flex-col overflow-hidden rounded-2xl bg-[#FFFFFF] border border-[#E6E2DA] hover:border-[#14453D] transition-colors"
+                >
+                  <DestinationCoverImage
+                    src={matched?.hero_image ?? null}
+                    alt={`Pemandangan ${trip.destination}`}
+                    fallbackGradient={
+                      matched?.fallback_gradient ??
+                      "linear-gradient(160deg, #14453D 0%, #24574a 52%, #3a5a40 100%)"
+                    }
+                    aspectClassName="aspect-[16/9]"
+                    imgClassName="transition-transform duration-300 group-hover:scale-[1.03]"
+                    fallbackLabel={trip.destination}
+                  >
+                    <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 text-[11px] z-10">
+                      <span className="rounded-md bg-[#181818]/75 backdrop-blur-sm px-2 py-0.5 font-semibold text-white uppercase">
+                        {trip.tier.replace("_", " ")}
+                      </span>
+                      <span className="rounded-md bg-white/90 backdrop-blur-sm px-2 py-0.5 font-semibold text-[#181818] tabular-nums">
+                        {trip.member_count}/{trip.max_members} org
+                      </span>
+                    </div>
+                  </DestinationCoverImage>
+                  <div className="flex flex-1 flex-col p-5">
+                    <h3 className="text-[18px] font-bold text-[#181818] group-hover:text-[#14453D]">
+                      {trip.title}
+                    </h3>
+                    <p className="mt-1 text-[13px] text-[#6B6B6B] tabular-nums">
+                      {trip.destination} · {trip.days_count}H{Math.max(0, trip.days_count - 1)}M
+                    </p>
+                    <p className="mt-auto pt-3 mt-4 border-t border-[#E6E2DA] text-[12px] font-semibold text-[#14453D]">
+                      Buka ruang kerja ({trip.role})
+                    </p>
+                  </div>
+                </Link>
+              );
+            })}
           </div>
         )}
       </section>
@@ -291,30 +310,53 @@ export function DashboardClient({
           </div>
         </div>
         <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {templates.map((tpl) => (
-            <div
-              key={tpl.slug}
-              className="rounded-2xl bg-[#FFFFFF] border border-[#E6E2DA] p-5 flex flex-col justify-between gap-4"
-            >
-              <div>
-                <p className="text-[12px] font-medium text-[#6B6B6B] tabular-nums">
-                  {tpl.regionLabel} · {tpl.durationLabel} · {tpl.timezone}
-                </p>
-                <h3 className="mt-1 text-[17px] font-bold text-[#181818]">
-                  {tpl.title}
-                </h3>
-                <p className="mt-1 text-[13px] text-[#14453D]">{tpl.style}</p>
-              </div>
-              <button
-                type="button"
-                disabled={creatingSlug !== null}
-                onClick={() => handleCreateTrip(tpl.slug, tpl.title)}
-                className="inline-flex min-h-[42px] w-full items-center justify-center rounded-xl bg-[#F8F7F4] border border-[#E6E2DA] px-4 text-[13px] font-semibold text-[#181818] hover:bg-[#181818] hover:text-white transition-colors disabled:opacity-60"
+          {templates.map((tpl) => {
+            const matched =
+              findDestinationByKabOrName(tpl.title) ??
+              findDestinationByKabOrName(tpl.slug);
+            return (
+              <div
+                key={tpl.slug}
+                className="group overflow-hidden rounded-2xl bg-[#FFFFFF] border border-[#E6E2DA] flex flex-col"
               >
-                {creatingSlug === tpl.slug ? "Menyalin..." : "Duplikat Rute"}
-              </button>
-            </div>
-          ))}
+                <DestinationCoverImage
+                  src={matched?.hero_image ?? null}
+                  alt={`Pemandangan ${tpl.title}`}
+                  fallbackGradient={
+                    matched?.fallback_gradient ??
+                    "linear-gradient(160deg, #14453D 0%, #24574a 52%, #3a5a40 100%)"
+                  }
+                  aspectClassName="aspect-[16/9]"
+                  imgClassName="transition-transform duration-300 group-hover:scale-[1.03]"
+                  fallbackLabel={tpl.regionLabel}
+                  fallbackBadge={tpl.timezone}
+                >
+                  <span className="absolute top-2.5 right-2.5 z-10 rounded-md bg-[#181818]/75 backdrop-blur-sm px-2 py-0.5 text-[11px] font-semibold text-white tabular-nums">
+                    {tpl.durationLabel}
+                  </span>
+                </DestinationCoverImage>
+                <div className="flex flex-1 flex-col justify-between gap-4 p-5">
+                  <div>
+                    <p className="text-[12px] font-medium text-[#6B6B6B] tabular-nums">
+                      {tpl.regionLabel} · {tpl.timezone}
+                    </p>
+                    <h3 className="mt-1 text-[17px] font-bold text-[#181818]">
+                      {tpl.title}
+                    </h3>
+                    <p className="mt-1 text-[13px] text-[#14453D]">{tpl.style}</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={creatingSlug !== null}
+                    onClick={() => handleCreateTrip(tpl.slug, tpl.title)}
+                    className="inline-flex min-h-[42px] w-full items-center justify-center rounded-xl bg-[#F8F7F4] border border-[#E6E2DA] px-4 text-[13px] font-semibold text-[#181818] hover:bg-[#181818] hover:text-white transition-colors disabled:opacity-60"
+                  >
+                    {creatingSlug === tpl.slug ? "Menyalin..." : "Duplikat Rute"}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </div>
       </section>
 

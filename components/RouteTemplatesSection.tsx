@@ -11,6 +11,7 @@ import { loadSavedOrigin } from "@/lib/storage/origin-preference";
 import { getShortTimezone } from "@/lib/timezone";
 import { calculateDetailedTripBudget } from "@/lib/trip-budget-engine";
 import type { TripOrigin } from "@/lib/types/trip";
+import { DestinationCoverImage } from "./DestinationCoverImage";
 import { ArrowRightGlyph, CompassRouteGlyph, SearchGlyph } from "./Icons";
 import { OriginSelector } from "./OriginSelector";
 
@@ -409,59 +410,30 @@ export function RouteTemplatesSection({
                 >
                   <Link
                     href={href}
-                    className="relative block aspect-[16/10] w-full overflow-hidden"
-                    style={{ backgroundImage: dest.fallback_gradient }}
+                    className="relative block w-full overflow-hidden"
                   >
-                    {hasImage ? (
-                      <img
-                        src={dest.hero_image}
-                        alt={`Pemandangan ${dest.name}, ${dest.province}`}
-                        width={640}
-                        height={400}
-                        loading="lazy"
-                        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
-                      />
-                    ) : (
-                      <div className="relative h-full w-full" aria-hidden="true">
-                        <svg
-                          viewBox="0 0 400 250"
-                          preserveAspectRatio="none"
-                          className="absolute inset-x-0 bottom-0 h-[56%] w-full opacity-35"
-                        >
-                          <path
-                            d="M0 165 C75 120 140 95 210 125 C285 155 335 80 400 112 L400 250 L0 250 Z"
-                            fill="#0e1a18"
-                          />
-                        </svg>
-                        <div className="absolute inset-x-4 bottom-3 flex items-center justify-between text-[12px] font-medium text-white/90">
-                          <span className="truncate">{dest.province}</span>
-                          <span className="tabular-nums font-semibold">
-                            {tzShort}
-                          </span>
-                        </div>
+                    <DestinationCoverImage
+                      src={hasImage ? dest.hero_image : null}
+                      alt={`Pemandangan ${dest.name}, ${dest.province}`}
+                      fallbackGradient={dest.fallback_gradient}
+                      aspectClassName="aspect-[16/10]"
+                      imgClassName="transition-transform duration-300 group-hover:scale-[1.04]"
+                      fallbackLabel={dest.province}
+                      fallbackBadge={tzShort}
+                    >
+                      <div className="absolute top-3 left-3 flex items-center gap-1.5 z-10">
+                        <span className="rounded-md bg-[#181818]/75 backdrop-blur-sm px-2 py-0.5 text-[11px] font-semibold text-white tabular-nums">
+                          {tzShort}
+                        </span>
+                        <span className="rounded-md bg-white/90 backdrop-blur-sm px-2 py-0.5 text-[11px] font-semibold text-[#181818] tabular-nums">
+                          {dest.spots.length} spot siap pilih
+                        </span>
                       </div>
-                    )}
 
-                    <div
-                      className="absolute inset-0 pointer-events-none"
-                      style={{
-                        background:
-                          "linear-gradient(180deg, rgba(16,18,17,0.22) 0%, rgba(16,18,17,0) 45%, rgba(16,18,17,0.48) 100%)",
-                      }}
-                    />
-
-                    <div className="absolute top-3 left-3 flex items-center gap-1.5">
-                      <span className="rounded-md bg-[#181818]/75 backdrop-blur-sm px-2 py-0.5 text-[11px] font-semibold text-white tabular-nums">
-                        {tzShort}
+                      <span className="absolute top-3 right-3 z-10 rounded-md bg-[#14453D]/90 backdrop-blur-sm px-2.5 py-0.5 text-[11px] font-semibold text-white tabular-nums">
+                        Ideal {formatDurationShort(idealDays)}
                       </span>
-                      <span className="rounded-md bg-white/90 backdrop-blur-sm px-2 py-0.5 text-[11px] font-semibold text-[#181818] tabular-nums">
-                        {dest.spots.length} spot siap pilih
-                      </span>
-                    </div>
-
-                    <span className="absolute top-3 right-3 rounded-md bg-[#14453D]/90 backdrop-blur-sm px-2.5 py-0.5 text-[11px] font-semibold text-white tabular-nums">
-                      Ideal {formatDurationShort(idealDays)}
-                    </span>
+                    </DestinationCoverImage>
                   </Link>
 
                   <div className="flex flex-1 flex-col p-5">

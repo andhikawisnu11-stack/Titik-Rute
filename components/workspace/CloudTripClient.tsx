@@ -37,6 +37,7 @@ import type {
 } from "@/lib/types/trip";
 import { applyTransportModeToItems } from "@/lib/workspace-helpers";
 import type { PickerHub } from "../OriginSelector";
+import { DestinationCoverImage } from "../DestinationCoverImage";
 import {
   BrandRouteIcon,
   ChecklistGlyph,
@@ -596,6 +597,42 @@ export function CloudTripClient({
             {errorMsg}
           </div>
         )}
+
+        <DestinationCoverImage
+          src={resolvedDest.curated?.hero_image ?? null}
+          alt={`Pemandangan ${trip.destination}`}
+          fallbackGradient={
+            resolvedDest.curated?.fallback_gradient ??
+            "linear-gradient(160deg, #14453D 0%, #24574a 52%, #3a5a40 100%)"
+          }
+          aspectClassName="aspect-[16/7] sm:aspect-[21/6] max-h-[220px]"
+          className="rounded-2xl border border-[#E6E2DA]"
+          priority
+          fallbackLabel={resolvedDest.originLike.province}
+          fallbackBadge={getShortTimezone(trip.timezone)}
+        >
+          <div className="absolute inset-x-0 bottom-0 z-10 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-end justify-between gap-2 text-white">
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-white/85 tabular-nums">
+                {resolvedDest.originLike.province} · {getShortTimezone(trip.timezone)}
+                {resolvedDest.curated
+                  ? ` · ${resolvedDest.curated.spots.length} spot kurasi`
+                  : ""}
+              </p>
+              <p className="mt-0.5 text-[20px] sm:text-[24px] font-extrabold tracking-[-0.025em] leading-tight truncate drop-shadow-sm">
+                {resolvedDest.curated?.name ?? trip.destination}
+              </p>
+              {resolvedDest.curated?.tagline && (
+                <p className="mt-0.5 text-[12px] sm:text-[13px] text-white/90 line-clamp-1 max-w-[680px]">
+                  {resolvedDest.curated.tagline}
+                </p>
+              )}
+            </div>
+            <span className="self-start sm:self-auto shrink-0 rounded-full bg-[#181818]/65 backdrop-blur-md border border-white/20 px-3 py-1 text-[12px] font-semibold tabular-nums">
+              {trip.daysCount}H{Math.max(0, trip.daysCount - 1)}M · {trip.members.length}/{maxMembers} org
+            </span>
+          </div>
+        </DestinationCoverImage>
 
         <SmartTripControlsBar
           trip={trip}
