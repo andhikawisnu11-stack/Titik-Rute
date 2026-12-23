@@ -1,12 +1,18 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   BestTimeSlot,
   CuratedDestination,
   CuratedSpot,
 } from "@/lib/data/destinations/types";
 import { formatRupiah } from "@/lib/split-bill";
+import type {
+  CatalogSpotDTO,
+  SpotCategoryCounts,
+  SpotCategoryFilter,
+  SpotsApiResponse,
+} from "@/lib/spots/types";
 import type { TripItem } from "@/lib/types/trip";
 import {
   CheckGlyph,
@@ -17,17 +23,10 @@ import {
   SearchGlyph,
 } from "../Icons";
 
-type SpotFilterKey =
-  | "semua"
-  | "wisata"
-  | "kuliner"
-  | "alam"
-  | "budaya"
-  | "foto"
-  | "oleh_oleh";
+const PAGE_LIMIT = 20;
 
-const CATEGORY_FILTERS: { key: SpotFilterKey; label: string }[] = [
-  { key: "semua", label: "Semua" },
+const CATEGORY_FILTERS: { key: SpotCategoryFilter; label: string }[] = [
+  { key: "all", label: "Semua" },
   { key: "wisata", label: "Wisata" },
   { key: "kuliner", label: "Kuliner" },
   { key: "alam", label: "Alam" },
@@ -52,11 +51,68 @@ const SPOT_CAT_LABELS: Record<CuratedSpot["category"], string> = {
   oleh_oleh: "Oleh-oleh",
 };
 
+// Lightweight client-side response cache so revisiting a tab/cluster is instant
+const spotsPageCache = new Map<string, SpotsApiResponse>();
+
+function buildCacheKey(params: {
+  slug: string;
+  category: SpotCategoryFilter;
+  cluster: string;
+  q: string;
+  page: number;
+}): string {
+  return `${params.slug}|${params.category}|${params.cluster}|${params.q.toLowerCase()}|${params.page}`;
+}
+
 function formatDurationCompact(minutes: number): string {
   if (minutes < 60) return `${minutes} mnt`;
   const h = Math.floor(minutes / 60);
   const m = minutes % 60;
   return m === 0 ? `${h} jam` : `${h}j ${m}m`;
+}
+
+function buildLocalFallbackCounts(
+  destination: CuratedDestination | null
+): SpotCategoryCounts {
+  const counts: SpotCategoryCounts = {
+    all: 0,
+    wisata: 0,
+    kuliner: 0,
+    alam: 0,
+    budaya: 0,
+    foto: 0,
+    oleh_oleh: 0,
+  };
+  if (!destination) return counts;
+  for (const spot of destination.spots) {
+    counts.all += 1;
+    counts[spot.category] += 1;
+  }
+  return counts;
+}
+
+function SpotCardSkeleton() {
+  return (
+    <div
+      aria-hidden="true"
+      className="rounded-xl bg-[#FFFFFF] border border-[#E6E2DA] p-3.5 space-y-2.5 animate-pulse"
+    >
+      <div className="flex items-center gap-2">
+        <div className="h-4 w-16 rounded-md bg-[#E6E2DA]/80" />
+        <div className="h-4 w-24 rounded-md bg-[#E6E2DA]/60" />
+      </div>
+      <div className="h-4 w-3/4 rounded bg-[#E6E2DA]/90" />
+      <div className="space-y-1.5">
+        <div className="h-3 w-full rounded bg-[#E6E2DA]/60" />
+        <div className="h-3 w-5/6 rounded bg-[#E6E2DA]/50" />
+      </div>
+      <div className="h-8 w-full rounded-lg bg-[#F8F7F4]" />
+      <div className="pt-2 border-t border-[#E6E2DA] flex items-center justify-between">
+        <div className="h-3 w-28 rounded bg-[#E6E2DA]/70" />
+        <div className="h-8 w-32 rounded-full bg-[#E6E2DA]/80" />
+      </div>
+    </div>
+  );
 }
 
 interface SpotDiscoveryPanelProps {
@@ -79,13 +135,138 @@ export function SpotDiscoveryPanel({
   variant = "sidebar",
   onCloseSheet,
 }: SpotDiscoveryPanelProps) {
-  const [catFilter, setCatFilter] = useState<SpotFilterKey>("semua");
-  const [clusterFilter, setClusterFilter] = useState<string>("semua");
+  const [catFilter, setCatFilter] = useState<SpotCategoryFilter>("all");
+  const [clusterFilter, setClusterFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [targetDay, setTargetDay] = useState<number>(Math.min(2, daysCount));
   const [justAddedId, setJustAddedId] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
 
+  const [apiState, setApiState] = useState<{
+    slug: string;
+    queryKey: string;
+    items: CatalogSpotDTO[];
+    total: number;
+    hasMore: boolean;
+    page: number;
+    countsByCategory: SpotCategoryCounts;
+    clusters: string[];
+  } | null>(null);
+  const [failedQueryKey, setFailedQueryKey] = useState<string | null>(null);
+
+  const requestSeqRef = useRef(0);
   const safeTargetDay = Math.min(Math.max(1, targetDay), daysCount);
+
+  // Debounce search input by 250ms
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search.trim());
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  const slug = destination?.slug ?? "";
+  const availableClusters = useMemo(() => {
+    if (apiState && apiState.slug === slug && apiState.clusters.length > 0) {
+      return apiState.clusters;
+    }
+    if (!destination) return [];
+    return Array.from(new Set(destination.spots.map((s) => s.area_cluster)));
+  }, [apiState, slug, destination]);
+
+  const activeCluster =
+    clusterFilter !== "all" && availableClusters.includes(clusterFilter)
+      ? clusterFilter
+      : "all";
+
+  const currentQueryKey = slug
+    ? buildCacheKey({
+        slug,
+        category: catFilter,
+        cluster: activeCluster,
+        q: debouncedSearch,
+        page: 1,
+      })
+    : "";
+
+  const cachedFirstPage = currentQueryKey
+    ? spotsPageCache.get(currentQueryKey) ?? null
+    : null;
+
+  // Fetch page 1 from /api/spots whenever destination/category/cluster/search changes
+  useEffect(() => {
+    if (!slug || !currentQueryKey) return;
+    if (spotsPageCache.has(currentQueryKey)) return;
+
+    const seq = ++requestSeqRef.current;
+    const controller = new AbortController();
+    const params = new URLSearchParams({
+      destination: slug,
+      category: catFilter,
+      page: "1",
+      limit: String(PAGE_LIMIT),
+    });
+    if (activeCluster !== "all") params.set("cluster", activeCluster);
+    if (debouncedSearch) params.set("q", debouncedSearch);
+
+    fetch(`/api/spots?${params.toString()}`, { signal: controller.signal })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return (await res.json()) as SpotsApiResponse;
+      })
+      .then((data) => {
+        if (seq !== requestSeqRef.current) return;
+        spotsPageCache.set(currentQueryKey, data);
+        setApiState({
+          slug,
+          queryKey: currentQueryKey,
+          items: data.items,
+          total: data.total,
+          hasMore: data.hasMore,
+          page: data.page,
+          countsByCategory: data.countsByCategory,
+          clusters: data.clusters,
+        });
+      })
+      .catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (seq !== requestSeqRef.current) return;
+        setFailedQueryKey(currentQueryKey);
+      });
+
+    return () => controller.abort();
+  }, [slug, catFilter, activeCluster, debouncedSearch, currentQueryKey]);
+
+  const activeResponse = useMemo(() => {
+    if (!slug) return null;
+    if (apiState && apiState.queryKey === currentQueryKey) {
+      return apiState;
+    }
+    if (cachedFirstPage) {
+      return {
+        slug,
+        queryKey: currentQueryKey,
+        items: cachedFirstPage.items,
+        total: cachedFirstPage.total,
+        hasMore: cachedFirstPage.hasMore,
+        page: cachedFirstPage.page,
+        countsByCategory: cachedFirstPage.countsByCategory,
+        clusters: cachedFirstPage.clusters,
+      };
+    }
+    return null;
+  }, [slug, apiState, currentQueryKey, cachedFirstPage]);
+
+  const isLoading = Boolean(
+    slug && !activeResponse && failedQueryKey !== currentQueryKey
+  );
+
+  const countsByCategory = useMemo<SpotCategoryCounts>(() => {
+    if (apiState && apiState.slug === slug) return apiState.countsByCategory;
+    if (cachedFirstPage) return cachedFirstPage.countsByCategory;
+    return buildLocalFallbackCounts(destination);
+  }, [apiState, slug, cachedFirstPage, destination]);
 
   // Track which spots are already in the active itinerary by normalized title
   const scheduledDayBySpotTitle = useMemo(() => {
@@ -96,61 +277,84 @@ export function SpotDiscoveryPanel({
     return map;
   }, [items]);
 
-  const clusters = useMemo(() => {
+  // Local fallback items while offline or if user clears destination cache
+  const localFallbackItems = useMemo<CatalogSpotDTO[]>(() => {
     if (!destination) return [];
-    return Array.from(new Set(destination.spots.map((s) => s.area_cluster)));
-  }, [destination]);
-
-  const categoryCounts = useMemo(() => {
-    const counts: Record<SpotFilterKey, number> = {
-      semua: destination?.spots.length ?? 0,
-      wisata: 0,
-      kuliner: 0,
-      alam: 0,
-      budaya: 0,
-      foto: 0,
-      oleh_oleh: 0,
-    };
-    if (!destination) return counts;
-    for (const spot of destination.spots) {
-      counts[spot.category] += 1;
-    }
-    return counts;
-  }, [destination]);
-
-  const filteredSpots = useMemo(() => {
-    if (!destination) return [];
-    const q = search.trim().toLowerCase();
+    const q = debouncedSearch.toLowerCase();
     return destination.spots
-      .filter((spot) => {
-        if (clusterFilter !== "semua" && spot.area_cluster !== clusterFilter) {
-          return false;
-        }
-        if (catFilter !== "semua" && spot.category !== catFilter) {
+      .map((s) => ({
+        ...s,
+        destinationSlug: destination.slug,
+        isFeatured: true,
+      }))
+      .filter((s) => {
+        if (catFilter !== "all" && s.category !== catFilter) return false;
+        if (activeCluster !== "all" && s.area_cluster !== activeCluster) {
           return false;
         }
         if (q) {
-          const freeTag = spot.ticket_idr === 0 ? "gratis free" : "";
-          const hay =
-            `${spot.name} ${spot.area_cluster} ${spot.short_desc} ${spot.insider_tip} ${spot.best_time} ${spot.vibe_tags.join(" ")} ${freeTag}`.toLowerCase();
+          const isFree = q === "gratis" || q === "free";
+          if (isFree && s.ticket_idr === 0) return true;
+          const hay = `${s.name} ${s.area_cluster} ${s.short_desc}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
-      })
-      .sort((a, b) => {
-        const aScheduled = scheduledDayBySpotTitle.has(
-          a.name.trim().toLowerCase()
-        )
-          ? 1
-          : 0;
-        const bScheduled = scheduledDayBySpotTitle.has(
-          b.name.trim().toLowerCase()
-        )
-          ? 1
-          : 0;
-        return aScheduled - bScheduled;
       });
-  }, [destination, clusterFilter, catFilter, search, scheduledDayBySpotTitle]);
+  }, [destination, catFilter, activeCluster, debouncedSearch]);
+
+  const visibleSpots = useMemo(() => {
+    const sourceItems = activeResponse ? activeResponse.items : localFallbackItems;
+    // Keep featured spots at top while preserving API order
+    return sourceItems;
+  }, [activeResponse, localFallbackItems]);
+
+  const totalMatching = activeResponse
+    ? activeResponse.total
+    : localFallbackItems.length;
+  const hasMore = activeResponse ? activeResponse.hasMore : false;
+  const remainingCount = Math.max(0, totalMatching - visibleSpots.length);
+
+  const handleLoadMore = async () => {
+    if (!slug || !activeResponse || !activeResponse.hasMore || loadingMore) return;
+    const nextPage = activeResponse.page + 1;
+    const queryKey = currentQueryKey;
+    const params = new URLSearchParams({
+      destination: slug,
+      category: catFilter,
+      page: String(nextPage),
+      limit: String(PAGE_LIMIT),
+    });
+    if (activeCluster !== "all") params.set("cluster", activeCluster);
+    if (debouncedSearch) params.set("q", debouncedSearch);
+
+    setLoadingMore(true);
+    try {
+      const res = await fetch(`/api/spots?${params.toString()}`);
+      if (!res.ok) return;
+      const data = (await res.json()) as SpotsApiResponse;
+      setApiState((prev) => {
+        const base =
+          prev && prev.queryKey === queryKey ? prev : activeResponse;
+        const seen = new Set(base.items.map((s) => s.id));
+        const merged = [
+          ...base.items,
+          ...data.items.filter((s) => !seen.has(s.id)),
+        ];
+        return {
+          slug,
+          queryKey,
+          items: merged,
+          total: data.total,
+          hasMore: data.hasMore,
+          page: data.page,
+          countsByCategory: data.countsByCategory,
+          clusters: data.clusters,
+        };
+      });
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   const handleAdd = (spot: CuratedSpot) => {
     onAddSpotToDay(spot, safeTargetDay);
@@ -174,10 +378,6 @@ export function SpotDiscoveryPanel({
     );
   }
 
-  const unscheduledCount = destination.spots.filter(
-    (s) => !scheduledDayBySpotTitle.has(s.name.trim().toLowerCase())
-  ).length;
-
   const content = (
     <div className="flex flex-col h-full">
       {/* Panel Header */}
@@ -185,7 +385,8 @@ export function SpotDiscoveryPanel({
         <div className="flex items-start justify-between gap-3">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#14453D] tabular-nums">
-              {destination.spots.length} Spot Pilihan · {unscheduledCount} Belum Masuk Jadwal
+              {countsByCategory.all.toLocaleString("id-ID")} Pilihan Tempat ·{" "}
+              {availableClusters.length} Kawasan
             </p>
             <h3 className="mt-0.5 text-[17px] font-bold text-[#181818] tracking-[-0.015em]">
               Rekomendasi Spot di {destination.name}
@@ -212,6 +413,7 @@ export function SpotDiscoveryPanel({
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               placeholder='Cari "sunset", "bakso", "gratis"...'
+              aria-label={`Cari rekomendasi spot di ${destination.name}`}
               className="min-h-[38px] w-full rounded-xl border border-[#E6E2DA] bg-[#F8F7F4] pl-8 pr-3 text-[13px] text-[#181818] placeholder:text-[#6B6B6B]"
             />
           </div>
@@ -235,11 +437,11 @@ export function SpotDiscoveryPanel({
           </label>
         </div>
 
-        {/* Category Filter Pills with Counts */}
+        {/* Category Filter Pills with Real Counts */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
           {CATEGORY_FILTERS.map((cat) => {
             const active = catFilter === cat.key;
-            const count = categoryCounts[cat.key];
+            const count = countsByCategory[cat.key];
             return (
               <button
                 key={cat.key}
@@ -253,11 +455,7 @@ export function SpotDiscoveryPanel({
                 }`}
               >
                 <span>{cat.label}</span>
-                <span
-                  className={
-                    active ? "text-white/75" : "text-[#6B6B6B]"
-                  }
-                >
+                <span className={active ? "text-white/75" : "text-[#6B6B6B]"}>
                   {count}
                 </span>
               </button>
@@ -266,21 +464,21 @@ export function SpotDiscoveryPanel({
         </div>
 
         {/* Area Cluster Filter Pills */}
-        {clusters.length > 1 && (
+        {availableClusters.length > 1 && (
           <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
             <button
               type="button"
-              onClick={() => setClusterFilter("semua")}
+              onClick={() => setClusterFilter("all")}
               className={`min-h-[28px] shrink-0 rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                clusterFilter === "semua"
+                activeCluster === "all"
                   ? "bg-[#14453D] text-white"
                   : "bg-[#F8F7F4] text-[#6B6B6B] hover:text-[#181818]"
               }`}
             >
               Semua Kawasan
             </button>
-            {clusters.map((cluster) => {
-              const active = clusterFilter === cluster;
+            {availableClusters.map((cluster) => {
+              const active = activeCluster === cluster;
               return (
                 <button
                   key={cluster}
@@ -308,98 +506,142 @@ export function SpotDiscoveryPanel({
             : "max-h-[760px] overflow-y-auto p-4 space-y-3 bg-[#F8F7F4]/60"
         }
       >
-        {filteredSpots.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-[#E6E2DA] bg-[#FFFFFF] p-6 text-center text-[13px] text-[#6B6B6B]">
-            Tidak ada spot yang cocok dengan filter ini.
+        {isLoading ? (
+          <div aria-busy="true" aria-label="Memuat daftar rekomendasi tempat" className="space-y-3">
+            <SpotCardSkeleton />
+            <SpotCardSkeleton />
+            <SpotCardSkeleton />
+            <SpotCardSkeleton />
+          </div>
+        ) : visibleSpots.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[#E6E2DA] bg-[#FFFFFF] p-6 text-center space-y-3">
+            <p className="text-[13px] text-[#6B6B6B]">
+              Tidak ada tempat yang cocok dengan pencarian ini.
+            </p>
+            {(search || catFilter !== "all" || activeCluster !== "all") && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch("");
+                  setCatFilter("all");
+                  setClusterFilter("all");
+                }}
+                className="inline-flex min-h-[34px] items-center justify-center rounded-full border border-[#E6E2DA] bg-[#F8F7F4] px-4 text-[12px] font-semibold text-[#181818] hover:border-[#14453D]"
+              >
+                Reset filter
+              </button>
+            )}
           </div>
         ) : (
-          filteredSpots.map((spot) => {
-            const scheduledDay = scheduledDayBySpotTitle.get(
-              spot.name.trim().toLowerCase()
-            );
-            const isJustAdded = justAddedId === spot.id;
+          <>
+            {visibleSpots.map((spot) => {
+              const scheduledDay = scheduledDayBySpotTitle.get(
+                spot.name.trim().toLowerCase()
+              );
+              const isJustAdded = justAddedId === spot.id;
 
-            return (
-              <article
-                key={spot.id}
-                className="rounded-xl bg-[#FFFFFF] border border-[#E6E2DA] p-3.5 space-y-2 hover:border-[#14453D]/40 transition-colors"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="rounded-md bg-[#14453D]/10 px-2 py-0.5 text-[10px] font-semibold text-[#14453D]">
-                        {SPOT_CAT_LABELS[spot.category]}
+              return (
+                <article
+                  key={spot.id}
+                  className="rounded-xl bg-[#FFFFFF] border border-[#E6E2DA] p-3.5 space-y-2 hover:border-[#14453D]/40 transition-colors"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="rounded-md bg-[#14453D]/10 px-2 py-0.5 text-[10px] font-semibold text-[#14453D]">
+                          {SPOT_CAT_LABELS[spot.category]}
+                        </span>
+                        {spot.isFeatured && (
+                          <span className="rounded-md bg-[#B14D31]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#B14D31]">
+                            Pilihan Utama
+                          </span>
+                        )}
+                        <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#6B6B6B]">
+                          <PinGlyph className="w-3 h-3" />
+                          <span>{spot.area_cluster}</span>
+                        </span>
+                      </div>
+                      <h4 className="mt-1.5 text-[14px] font-bold text-[#181818] leading-snug">
+                        {spot.name}
+                      </h4>
+                    </div>
+
+                    {scheduledDay !== undefined && (
+                      <span className="shrink-0 rounded-full bg-[#14453D]/12 px-2.5 py-0.5 text-[10px] font-bold text-[#14453D] tabular-nums whitespace-nowrap">
+                        Di Hari {scheduledDay}
                       </span>
-                      <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#6B6B6B]">
-                        <PinGlyph className="w-3 h-3" />
-                        <span>{spot.area_cluster}</span>
+                    )}
+                  </div>
+
+                  <p className="text-[12px] text-[#6B6B6B] leading-relaxed">
+                    {spot.short_desc}
+                  </p>
+
+                  {spot.insider_tip && (
+                    <p className="rounded-lg bg-[#F8F7F4] px-2.5 py-1.5 text-[11px] text-[#181818] leading-snug">
+                      <strong className="text-[#B14D31]">Tips lokal:</strong>{" "}
+                      {spot.insider_tip}
+                    </p>
+                  )}
+
+                  <div className="pt-2 border-t border-[#E6E2DA] flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-semibold text-[#181818] tabular-nums">
+                      <span className="text-[#14453D]">
+                        {spot.ticket_idr === 0
+                          ? "Gratis"
+                          : formatRupiah(spot.ticket_idr)}
+                      </span>
+                      <span className="text-[#6B6B6B]">·</span>
+                      <span className="text-[#6B6B6B]">
+                        {formatDurationCompact(spot.duration_min)}
+                      </span>
+                      <span className="text-[#6B6B6B]">·</span>
+                      <span className="text-[#6B6B6B]">
+                        {BEST_TIME_LABELS[spot.best_time]}
                       </span>
                     </div>
-                    <h4 className="mt-1.5 text-[14px] font-bold text-[#181818] leading-snug">
-                      {spot.name}
-                    </h4>
+
+                    <button
+                      type="button"
+                      onClick={() => handleAdd(spot)}
+                      className={`inline-flex min-h-[34px] items-center gap-1 rounded-full px-3 text-[12px] font-semibold transition-colors whitespace-nowrap ${
+                        isJustAdded
+                          ? "bg-[#14453D] text-white"
+                          : scheduledDay !== undefined
+                          ? "border border-[#E6E2DA] bg-[#F8F7F4] text-[#181818] hover:bg-[#181818] hover:text-white"
+                          : "bg-[#181818] text-white hover:bg-[#14453D]"
+                      }`}
+                    >
+                      {isJustAdded ? (
+                        <>
+                          <CheckGlyph className="w-3.5 h-3.5" />
+                          <span>Masuk Hari {safeTargetDay}</span>
+                        </>
+                      ) : (
+                        <>
+                          <PlusGlyph className="w-3.5 h-3.5" />
+                          <span>Tambah ke Hari {safeTargetDay}</span>
+                        </>
+                      )}
+                    </button>
                   </div>
+                </article>
+              );
+            })}
 
-                  {scheduledDay !== undefined && (
-                    <span className="shrink-0 rounded-full bg-[#14453D]/12 px-2.5 py-0.5 text-[10px] font-bold text-[#14453D] tabular-nums whitespace-nowrap">
-                      Di Hari {scheduledDay}
-                    </span>
-                  )}
-                </div>
-
-                <p className="text-[12px] text-[#6B6B6B] leading-relaxed">
-                  {spot.short_desc}
-                </p>
-
-                <p className="rounded-lg bg-[#F8F7F4] px-2.5 py-1.5 text-[11px] text-[#181818] leading-snug">
-                  <strong className="text-[#B14D31]">Tips lokal:</strong>{" "}
-                  {spot.insider_tip}
-                </p>
-
-                <div className="pt-2 border-t border-[#E6E2DA] flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-semibold text-[#181818] tabular-nums">
-                    <span className="text-[#14453D]">
-                      {spot.ticket_idr === 0
-                        ? "Gratis"
-                        : formatRupiah(spot.ticket_idr)}
-                    </span>
-                    <span className="text-[#6B6B6B]">·</span>
-                    <span className="text-[#6B6B6B]">
-                      {formatDurationCompact(spot.duration_min)}
-                    </span>
-                    <span className="text-[#6B6B6B]">·</span>
-                    <span className="text-[#6B6B6B]">
-                      {BEST_TIME_LABELS[spot.best_time]}
-                    </span>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => handleAdd(spot)}
-                    className={`inline-flex min-h-[34px] items-center gap-1 rounded-full px-3 text-[12px] font-semibold transition-colors whitespace-nowrap ${
-                      isJustAdded
-                        ? "bg-[#14453D] text-white"
-                        : scheduledDay !== undefined
-                        ? "border border-[#E6E2DA] bg-[#F8F7F4] text-[#181818] hover:bg-[#181818] hover:text-white"
-                        : "bg-[#181818] text-white hover:bg-[#14453D]"
-                    }`}
-                  >
-                    {isJustAdded ? (
-                      <>
-                        <CheckGlyph className="w-3.5 h-3.5" />
-                        <span>Masuk Hari {safeTargetDay}</span>
-                      </>
-                    ) : (
-                      <>
-                        <PlusGlyph className="w-3.5 h-3.5" />
-                        <span>Tambah ke Hari {safeTargetDay}</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              </article>
-            );
-          })
+            {hasMore && remainingCount > 0 && (
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={handleLoadMore}
+                className="w-full min-h-[42px] rounded-xl border border-[#E6E2DA] bg-[#FFFFFF] px-4 text-[12px] font-semibold text-[#181818] hover:border-[#14453D] hover:text-[#14453D] transition-colors tabular-nums disabled:opacity-60"
+              >
+                {loadingMore
+                  ? "Memuat tempat berikutnya..."
+                  : `Muat lebih banyak (sisa ${remainingCount} spot)`}
+              </button>
+            )}
+          </>
         )}
       </div>
     </div>

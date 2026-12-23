@@ -24,6 +24,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { useEffect, useMemo, useState } from "react";
 import { findDestinationByKabOrName } from "@/lib/data/destinations";
 import type { CuratedSpot } from "@/lib/data/destinations/types";
+import type { CatalogSpotDTO, SpotsApiResponse } from "@/lib/spots/types";
 import { formatRupiah } from "@/lib/split-bill";
 import {
   TIMEZONE_OPTIONS,
@@ -389,7 +390,7 @@ function DayDropContainer({
   daysCount: number;
   getSwapCandidates: (item: TripItem) => CuratedSpot[];
   openSwapItemId: string | null;
-  onToggleSwap: (itemId: string) => void;
+  onToggleSwap: (item: TripItem) => void;
   onSwapWithSpot: (itemId: string, spot: CuratedSpot) => void;
   onAddItem: (dayNumber: number) => void;
   onEditItem: (item: TripItem) => void;
@@ -446,7 +447,7 @@ function DayDropContainer({
                 daysCount={daysCount}
                 swapCandidates={getSwapCandidates(item)}
                 swapOpen={openSwapItemId === item.id}
-                onToggleSwap={() => onToggleSwap(item.id)}
+                onToggleSwap={() => onToggleSwap(item)}
                 onSwapWithSpot={(spot) => onSwapWithSpot(item.id, spot)}
                 onEdit={onEditItem}
                 onDelete={onDeleteItem}
@@ -499,6 +500,9 @@ export function ItineraryTab({
   const [formError, setFormError] = useState<string | null>(null);
   const [openSwapItemId, setOpenSwapItemId] = useState<string | null>(null);
   const [mobileSpotSheetOpen, setMobileSpotSheetOpen] = useState(false);
+  const [swapPoolByKey, setSwapPoolByKey] = useState<
+    Record<string, CatalogSpotDTO[]>
+  >({});
 
   const curatedDestination = useMemo(
     () =>
@@ -511,14 +515,60 @@ export function ItineraryTab({
     [trip.items]
   );
 
+  const handleToggleSwap = (item: TripItem) => {
+    if (openSwapItemId === item.id) {
+      setOpenSwapItemId(null);
+      return;
+    }
+    setOpenSwapItemId(item.id);
+    if (!curatedDestination) return;
+
+    const apiCat = item.category === "kuliner" ? "kuliner" : "all";
+    const poolKey = `${curatedDestination.slug}|${apiCat}`;
+    if (swapPoolByKey[poolKey]) return;
+
+    const params = new URLSearchParams({
+      destination: curatedDestination.slug,
+      category: apiCat,
+      page: "1",
+      limit: "25",
+    });
+    fetch(`/api/spots?${params.toString()}`)
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json()) as SpotsApiResponse;
+      })
+      .then((data) => {
+        if (!data || data.items.length === 0) return;
+        setSwapPoolByKey((prev) => ({ ...prev, [poolKey]: data.items }));
+      })
+      .catch(() => {
+        // Curated candidates already render seamlessly as fallback
+      });
+  };
+
   const getSwapCandidates = (item: TripItem): CuratedSpot[] => {
     if (!curatedDestination) return [];
     if (item.category === "transport" || item.category === "hotel") return [];
 
     const currentTitle = item.title.trim().toLowerCase();
     const currentLoc = item.locationLabel.trim().toLowerCase();
+    const apiCat = item.category === "kuliner" ? "kuliner" : "all";
+    const poolKey = `${curatedDestination.slug}|${apiCat}`;
+    const apiSpots = swapPoolByKey[poolKey] ?? [];
 
-    return curatedDestination.spots
+    const combinedMap = new Map<string, CuratedSpot & { isFeatured?: boolean }>();
+    for (const s of curatedDestination.spots) {
+      combinedMap.set(s.name.trim().toLowerCase(), { ...s, isFeatured: true });
+    }
+    for (const s of apiSpots) {
+      const k = s.name.trim().toLowerCase();
+      if (!combinedMap.has(k)) {
+        combinedMap.set(k, s);
+      }
+    }
+
+    return Array.from(combinedMap.values())
       .filter((spot) => {
         const spotLower = spot.name.trim().toLowerCase();
         if (spotLower === currentTitle) return false;
@@ -539,9 +589,11 @@ export function ItineraryTab({
           (item.category === "wisata" && b.category !== "kuliner" && b.category !== "oleh_oleh")
             ? 20
             : 0;
-        return bSameCluster + bSameCat - (aSameCluster + aSameCat);
+        const aFeat = a.isFeatured ? 5 : 0;
+        const bFeat = b.isFeatured ? 5 : 0;
+        return bSameCluster + bSameCat + bFeat - (aSameCluster + aSameCat + aFeat);
       })
-      .slice(0, 5);
+      .slice(0, 6);
   };
 
   const handleAddSpotToDay = (spot: CuratedSpot, dayNumber: number) => {
@@ -906,9 +958,7 @@ export function ItineraryTab({
                 daysCount={trip.daysCount}
                 getSwapCandidates={getSwapCandidates}
                 openSwapItemId={openSwapItemId}
-                onToggleSwap={(id) =>
-                  setOpenSwapItemId((prev) => (prev === id ? null : id))
-                }
+                onToggleSwap={handleToggleSwap}
                 onSwapWithSpot={handleSwapWithSpot}
                 onAddItem={openAddForm}
                 onEditItem={openEditForm}
