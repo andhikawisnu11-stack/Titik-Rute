@@ -14,6 +14,7 @@ import { LocationPicker, type PickerHub } from "../OriginSelector";
 
 const VIBE_PILLS: { value: TripVibe; label: string }[] = [
   { value: "rekomendasi", label: "Rekomendasi" },
+  { value: "kekinian", label: "Kekinian / Gen Z" },
   { value: "santai", label: "Santai" },
   { value: "padat", label: "Padat" },
   { value: "kuliner", label: "Kuliner" },

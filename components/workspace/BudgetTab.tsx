@@ -1,16 +1,12 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { resolveDestinationHub } from "@/lib/data/origin-hubs";
+import { findOriginHubByCodeOrName, resolveDestinationHub } from "@/lib/data/origin-hubs";
 import {
-  COST_TIERS,
   FUEL_TYPE_LABELS,
   REGIONAL_FUEL_PRICES,
   SEASON_MULTIPLIERS,
-  TRANSPORT_RATE_CONFIG,
   analyzeRouteCorridor,
-  calculateOriginAwareTransportEstimate,
-  calculateStayAndDailyCost,
 } from "@/lib/estimator-core";
 import {
   computeEqualSplits,
@@ -21,8 +17,12 @@ import {
   simplifyDebts,
   validateCustomSplits,
 } from "@/lib/split-bill";
+import {
+  STAY_STYLE_LABELS,
+  buildInitialExpensesFromBudget,
+  calculateDetailedTripBudget,
+} from "@/lib/trip-budget-engine";
 import type {
-  CostTierKey,
   FuelRegionKey,
   FuelTypeKey,
   ItemCategory,
@@ -96,11 +96,16 @@ export function BudgetTab({
     }));
   };
 
-  const [transportMode, setTransportMode] = useState<TransportMode>("pesawat");
-  const [roundTrip, setRoundTrip] = useState(true);
+  const [transportMode, setTransportMode] = useState<TransportMode>(() => {
+    const firstTransport = trip.items.find(
+      (i) => i.category === "transport" && i.transport?.mode
+    );
+    return firstTransport?.transport?.mode ?? "pesawat";
+  });
   const [fuelType, setFuelType] = useState<FuelTypeKey>("pertamax");
   const [efficiency, setEfficiency] = useState("12");
-  const [tollOneWay, setTollOneWay] = useState("150000");
+  const [showDailyBreakdown, setShowDailyBreakdown] = useState(true);
+  const [copiedAllPos, setCopiedAllPos] = useState(false);
 
   // Expense form local state
   const [expTitle, setExpTitle] = useState("");
@@ -116,40 +121,64 @@ export function BudgetTab({
 
   const [copiedWa, setCopiedWa] = useState(false);
 
-  const stayEstimate = useMemo(
+  const effectiveOriginForBudget = useMemo<TripOrigin>(() => {
+    if (activeOrigin) return activeOrigin;
+    const isJkt =
+      selectedDest.code === "31.71" ||
+      trip.destination.toLowerCase().includes("jakarta");
+    return isJkt
+      ? findOriginHubByCodeOrName("32.73")!
+      : findOriginHubByCodeOrName("31.71")!;
+  }, [activeOrigin, selectedDest.code, trip.destination]);
+
+  const detailedBudget = useMemo(
     () =>
-      calculateStayAndDailyCost({
-        pax: trip.members.length,
+      calculateDetailedTripBudget({
+        origin: effectiveOriginForBudget,
+        destination: trip.templateSlug || selectedDest,
         days: trip.daysCount,
+        pax: trip.members.length,
         stayStyle: trip.stayStyle,
         season: trip.season,
-        costTier: trip.costTier,
+        transportMode,
+        fuelType,
+        efficiencyKmPerLiter: Number.parseFloat(efficiency) || 12,
+        items: trip.items,
       }),
-    [trip.members.length, trip.daysCount, trip.stayStyle, trip.season, trip.costTier]
+    [
+      effectiveOriginForBudget,
+      trip.templateSlug,
+      selectedDest,
+      trip.daysCount,
+      trip.members.length,
+      trip.stayStyle,
+      trip.season,
+      transportMode,
+      fuelType,
+      efficiency,
+      trip.items,
+    ]
   );
 
-  const transportEstimate = useMemo(() => {
-    if (!activeOrigin) return null;
-    return calculateOriginAwareTransportEstimate({
-      mode: transportMode,
-      origin: activeOrigin,
-      destination: selectedDest,
-      pax: trip.members.length,
-      roundTrip,
-      fuelType,
-      efficiencyKmPerLiter: Number.parseFloat(efficiency) || 12,
-      tollOneWayIdr: Number.parseInt(tollOneWay.replace(/[^\d]/g, ""), 10) || 0,
-    });
-  }, [
-    activeOrigin,
-    transportMode,
-    selectedDest,
-    trip.members.length,
-    roundTrip,
-    fuelType,
-    efficiency,
-    tollOneWay,
-  ]);
+  const detailedBreakdownRows = useMemo(
+    () => [
+      detailedBudget.breakdown.transport_pp,
+      detailedBudget.breakdown.accommodation,
+      detailedBudget.breakdown.tickets,
+      detailedBudget.breakdown.meals,
+      detailedBudget.breakdown.local_transport,
+      detailedBudget.breakdown.buffer,
+    ],
+    [detailedBudget.breakdown]
+  );
+
+  const activeTransportOpt = useMemo(
+    () =>
+      detailedBudget.transportOptions.find(
+        (o) => o.mode === detailedBudget.selectedMode
+      ) ?? detailedBudget.transportOptions[0],
+    [detailedBudget.transportOptions, detailedBudget.selectedMode]
+  );
 
   const totalExpensesIdr = useMemo(
     () => computeTotalExpensesIdr(trip.expenses),
@@ -165,30 +194,21 @@ export function BudgetTab({
     trip.members.some((m) => m.id === id)
   );
 
-  const lockEstimateToExpenses = (
-    title: string,
-    amountIdr: number,
-    category: ItemCategory
-  ) => {
-    const memberIds = trip.members.map((m) => m.id);
-    const payerId = trip.members[0]?.id ?? "";
-    const newExpense: TripExpense = {
-      id: `exp-lock-${Date.now()}`,
-      title,
-      category,
-      payerId,
-      amountIdr: Math.round(amountIdr),
-      splitMode: "equal",
-      participantIds: memberIds,
-      splits: computeEqualSplits(amountIdr, memberIds),
-      createdAtIso: new Date().toISOString(),
-      isEstimateLocked: true,
-    };
-
-    onUpdateTrip((prev) => ({
-      ...prev,
-      expenses: [newExpense, ...prev.expenses],
-    }));
+  const handleInsertAllPosToSplitBill = () => {
+    const generated = buildInitialExpensesFromBudget(
+      detailedBudget,
+      trip.members,
+      { idPrefix: `est-${Date.now()}` }
+    );
+    onUpdateTrip((prev) => {
+      const manual = prev.expenses.filter((e) => !e.isEstimateLocked);
+      return {
+        ...prev,
+        expenses: [...generated, ...manual],
+      };
+    });
+    setCopiedAllPos(true);
+    window.setTimeout(() => setCopiedAllPos(false), 2600);
   };
 
   const handleToggleParticipant = (memberId: string) => {
@@ -279,7 +299,13 @@ export function BudgetTab({
     const shareUrl = trip.shareSlug
       ? `${window.location.origin}/s/${trip.shareSlug}`
       : undefined;
-    const text = formatWhatsAppSummary(trip, balances, transfers, shareUrl);
+    const text = formatWhatsAppSummary(
+      trip,
+      balances,
+      transfers,
+      shareUrl,
+      detailedBudget
+    );
     try {
       await navigator.clipboard.writeText(text);
       setCopiedWa(true);
@@ -291,33 +317,100 @@ export function BudgetTab({
 
   return (
     <div className="space-y-8">
-      {/* Estimator cepat */}
+      {/* Estimator Biaya Super Lengkap */}
       <section
         aria-labelledby="heading-estimator"
-        className="rounded-2xl bg-[#FFFFFF] border border-[#E6E2DA] p-5 sm:p-6"
+        className="rounded-2xl bg-[#FFFFFF] border border-[#E6E2DA] p-5 sm:p-6 space-y-6"
       >
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 pb-4 border-b border-[#E6E2DA]">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-4 border-b border-[#E6E2DA]">
           <div>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#14453D] tabular-nums">
+              {trip.members.length} Peserta · {trip.daysCount}H
+              {Math.max(0, trip.daysCount - 1)}M · {detailedBudget.stayStyleLabel}
+            </p>
             <h2
               id="heading-estimator"
-              className="text-[20px] font-bold text-[#181818] tracking-[-0.015em]"
+              className="mt-1 text-[20px] font-bold text-[#181818] tracking-[-0.015em]"
             >
-              Estimator biaya referensi
+              Estimasi biaya lengkap (6 pos + harian)
             </h2>
             <p className="mt-1 text-[13px] text-[#6B6B6B]">
-              Estimasi referensi · sesuaikan dengan tiket aktual di kanal resmi sebelum memesan.
+              Semua biaya sudah dirinci termasuk tol, feri, transfer bandara/stasiun, aktivitas khusus, ngopi, dan parkir.
             </p>
           </div>
-          <span className="text-[12px] font-semibold text-[#14453D] tabular-nums">
-            {trip.members.length} peserta · {trip.daysCount} hari
-          </span>
+          <div className="flex flex-wrap items-baseline gap-5 tabular-nums">
+            <div>
+              <span className="block text-[11px] font-semibold uppercase tracking-[0.05em] text-[#6B6B6B]">
+                Total Rombongan
+              </span>
+              <span className="text-[22px] font-extrabold text-[#181818]">
+                {formatRupiah(detailedBudget.total_group_idr)}
+              </span>
+            </div>
+            <div>
+              <span className="block text-[11px] font-semibold uppercase tracking-[0.05em] text-[#14453D]">
+                Per Orang
+              </span>
+              <span className="text-[22px] font-extrabold text-[#14453D]">
+                {formatRupiah(detailedBudget.per_pax_idr)}
+              </span>
+            </div>
+          </div>
         </div>
 
-        <div className="mt-5 grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Stay & daily estimator */}
+        {/* 3 Skenario Cepat */}
+        {detailedBudget.budgetTiers.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            {detailedBudget.budgetTiers.map((tier) => {
+              const tierLabel =
+                tier.key === "hemat"
+                  ? "Hemat"
+                  : tier.key === "standar"
+                  ? "Standar"
+                  : "Puas / Estetik";
+              const isCurrent =
+                trip.stayStyle === tier.stayStyle &&
+                detailedBudget.selectedMode === tier.transportMode;
+              return (
+                <button
+                  key={tier.key}
+                  type="button"
+                  aria-pressed={isCurrent}
+                  onClick={() => {
+                    onUpdateTrip((prev) => ({
+                      ...prev,
+                      stayStyle: tier.stayStyle,
+                    }));
+                    setTransportMode(tier.transportMode);
+                  }}
+                  className={`rounded-xl border p-3.5 text-left transition-all ${
+                    isCurrent
+                      ? "border-[#14453D] bg-[#14453D]/[0.05] ring-1 ring-[#14453D]"
+                      : "border-[#E6E2DA] bg-[#F8F7F4]/70 hover:border-[#181818]/35"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13px] font-bold text-[#181818]">
+                      {tierLabel}
+                    </span>
+                    <span className="text-[14px] font-extrabold text-[#14453D] tabular-nums">
+                      {formatRupiah(tier.per_pax_idr)}/org
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-[#6B6B6B] tabular-nums">
+                    Total {formatRupiah(tier.total_group_idr)} · {tier.highlight}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Controls: Stay, Season, Origin <-> Dest, Mode, Fuel */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="space-y-4">
             <h3 className="text-[15px] font-bold text-[#181818]">
-              Penginapan, makan &amp; transport lokal
+              Pengaturan penginapan, rute &amp; moda
             </h3>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -337,13 +430,15 @@ export function BudgetTab({
                       stayStyle: event.target.value as StayStyle,
                     }))
                   }
-                  className="mt-1 min-h-[42px] w-full rounded-xl border border-[#E6E2DA] bg-[#F8F7F4] px-3 text-[14px]"
+                  className="mt-1 min-h-[42px] w-full rounded-xl border border-[#E6E2DA] bg-[#F8F7F4] px-3 text-[13px]"
                 >
-                  {(Object.keys(STAY_LABELS) as StayStyle[]).map((style) => (
-                    <option key={style} value={style}>
-                      {STAY_LABELS[style]}
-                    </option>
-                  ))}
+                  {(Object.keys(STAY_STYLE_LABELS) as StayStyle[]).map(
+                    (style) => (
+                      <option key={style} value={style}>
+                        {STAY_STYLE_LABELS[style]}
+                      </option>
+                    )
+                  )}
                 </select>
               </div>
 
@@ -363,7 +458,7 @@ export function BudgetTab({
                       season: event.target.value as SeasonType,
                     }))
                   }
-                  className="mt-1 min-h-[42px] w-full rounded-xl border border-[#E6E2DA] bg-[#F8F7F4] px-3 text-[14px]"
+                  className="mt-1 min-h-[42px] w-full rounded-xl border border-[#E6E2DA] bg-[#F8F7F4] px-3 text-[13px]"
                 >
                   {(Object.keys(SEASON_MULTIPLIERS) as SeasonType[]).map((s) => (
                     <option key={s} value={s}>
@@ -371,124 +466,6 @@ export function BudgetTab({
                     </option>
                   ))}
                 </select>
-              </div>
-            </div>
-
-            <div>
-              <label
-                htmlFor="est-tier"
-                className="block text-[12px] font-semibold text-[#181818]"
-              >
-                Kategori biaya wilayah
-              </label>
-              <select
-                id="est-tier"
-                value={trip.costTier}
-                onChange={(event) =>
-                  onUpdateTrip((prev) => ({
-                    ...prev,
-                    costTier: event.target.value as CostTierKey,
-                  }))
-                }
-                className="mt-1 min-h-[42px] w-full rounded-xl border border-[#E6E2DA] bg-[#F8F7F4] px-3 text-[14px]"
-              >
-                {(Object.keys(COST_TIERS) as CostTierKey[]).map((key) => (
-                  <option key={key} value={key}>
-                    {COST_TIERS[key].label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="rounded-xl bg-[#F8F7F4] border border-[#E6E2DA] p-4 space-y-2 text-[13px]">
-              <div className="flex justify-between gap-2 tabular-nums">
-                <span className="text-[#6B6B6B]">
-                  Kamar ({stayEstimate.roomsNeeded} kamar × {stayEstimate.nights} malam)
-                </span>
-                <span className="font-semibold text-[#181818]">
-                  {formatRupiah(stayEstimate.lodgingMinIdr)} –{" "}
-                  {formatRupiah(stayEstimate.lodgingMaxIdr)}
-                </span>
-              </div>
-              <div className="flex justify-between gap-2 tabular-nums">
-                <span className="text-[#6B6B6B]">
-                  Makan ({trip.members.length} org × {trip.daysCount} hari)
-                </span>
-                <span className="font-semibold text-[#181818]">
-                  {formatRupiah(stayEstimate.mealMinIdr)} –{" "}
-                  {formatRupiah(stayEstimate.mealMaxIdr)}
-                </span>
-              </div>
-              <div className="flex justify-between gap-2 tabular-nums">
-                <span className="text-[#6B6B6B]">Transport lokal harian</span>
-                <span className="font-semibold text-[#181818]">
-                  {formatRupiah(stayEstimate.localTransportIdr)}
-                </span>
-              </div>
-              <div className="pt-2 border-t border-[#E6E2DA] flex justify-between gap-2 tabular-nums">
-                <span className="font-bold text-[#181818]">Total grup</span>
-                <span className="font-bold text-[#14453D]">
-                  {formatRupiah(stayEstimate.totalMinIdr)} –{" "}
-                  {formatRupiah(stayEstimate.totalMaxIdr)}
-                </span>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() =>
-                lockEstimateToExpenses(
-                  `Estimasi hotel & makan (${STAY_LABELS[trip.stayStyle]})`,
-                  stayEstimate.totalMidIdr,
-                  "hotel"
-                )
-              }
-              className="inline-flex min-h-[44px] w-full items-center justify-center rounded-full bg-[#181818] px-5 text-[13px] font-semibold text-white hover:bg-[#14453D] transition-colors"
-            >
-              Kunci ke Anggaran ({formatRupiah(stayEstimate.totalMidIdr)})
-            </button>
-          </div>
-
-          {/* Transport & fuel estimator */}
-          <div className="space-y-4">
-            <h3 className="text-[15px] font-bold text-[#181818]">
-              Transport utama &amp; BBM
-            </h3>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label
-                  htmlFor="est-mode"
-                  className="block text-[12px] font-semibold text-[#181818]"
-                >
-                  Moda transport
-                </label>
-                <select
-                  id="est-mode"
-                  value={transportMode}
-                  onChange={(event) =>
-                    setTransportMode(event.target.value as TransportMode)
-                  }
-                  className="mt-1 min-h-[42px] w-full rounded-xl border border-[#E6E2DA] bg-[#F8F7F4] px-3 text-[14px]"
-                >
-                  <option value="pesawat">Pesawat</option>
-                  <option value="kai">Kereta (KAI)</option>
-                  <option value="bus">Bus / Shuttle</option>
-                  <option value="kapal">Kapal / Fastboat</option>
-                  <option value="darat">Road trip (Mobil / Motor)</option>
-                </select>
-              </div>
-
-              <div className="flex items-end pb-1">
-                <label className="inline-flex min-h-[40px] items-center gap-2 text-[13px] font-medium text-[#181818]">
-                  <input
-                    type="checkbox"
-                    checked={roundTrip}
-                    onChange={(event) => setRoundTrip(event.target.checked)}
-                    className="h-4 w-4 accent-[#14453D]"
-                  />
-                  <span>Pulang pergi (PP)</span>
-                </label>
               </div>
             </div>
 
@@ -540,6 +517,36 @@ export function BudgetTab({
               />
             </div>
 
+            <div>
+              <label
+                htmlFor="est-mode"
+                className="block text-[12px] font-semibold text-[#181818]"
+              >
+                Moda transport utama ({detailedBudget.distance_km} km)
+              </label>
+              <select
+                id="est-mode"
+                value={detailedBudget.selectedMode}
+                onChange={(event) =>
+                  setTransportMode(event.target.value as TransportMode)
+                }
+                className="mt-1 min-h-[42px] w-full rounded-xl border border-[#E6E2DA] bg-[#F8F7F4] px-3 text-[13px]"
+              >
+                {detailedBudget.transportOptions.map((opt) => (
+                  <option
+                    key={opt.mode}
+                    value={opt.mode}
+                    disabled={!opt.available}
+                  >
+                    {opt.label}
+                    {opt.available
+                      ? ` — ${formatRupiah(opt.price_per_pax_pp)}/org PP`
+                      : " (Belum tersedia)"}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             {isSameCity && (
               <p className="rounded-xl bg-[#B14D31]/10 border border-[#B14D31]/30 px-3 py-2 text-[12px] font-medium text-[#B14D31]">
                 Kota asal dan tujuan sama. Pilih kota berbeda agar estimasi rute lebih akurat.
@@ -564,7 +571,7 @@ export function BudgetTab({
               </p>
             )}
 
-            {transportMode === "darat" && (
+            {detailedBudget.selectedMode === "darat" && (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label
@@ -638,84 +645,167 @@ export function BudgetTab({
                     className="mt-1 min-h-[42px] w-full rounded-xl border border-[#E6E2DA] bg-[#F8F7F4] px-3 text-[13px] tabular-nums"
                   />
                 </div>
-
-                <div className="sm:col-span-3">
-                  <label
-                    htmlFor="est-toll"
-                    className="block text-[12px] font-semibold text-[#181818]"
-                  >
-                    Estimasi tol sekali jalan (opsional, Rp)
-                  </label>
-                  <input
-                    id="est-toll"
-                    type="text"
-                    inputMode="numeric"
-                    value={tollOneWay}
-                    onChange={(event) =>
-                      setTollOneWay(event.target.value.replace(/[^\d]/g, ""))
-                    }
-                    className="mt-1 min-h-[42px] w-full rounded-xl border border-[#E6E2DA] bg-[#F8F7F4] px-3 text-[13px] tabular-nums"
-                  />
-                </div>
               </div>
             )}
 
-            {!transportEstimate || !activeOrigin ? (
-              <div className="rounded-xl bg-[#F8F7F4] border border-dashed border-[#E6E2DA] p-4 text-[13px] text-[#6B6B6B]">
-                Pilih <strong className="text-[#181818]">kota asal</strong> di atas untuk menghitung jarak, rekomendasi moda, dan estimasi tiket berangkat.
-              </div>
-            ) : (
-              <>
-                <div className="rounded-xl bg-[#F8F7F4] border border-[#E6E2DA] p-4 space-y-2 text-[13px]">
-                  <p className="text-[12px] text-[#6B6B6B] tabular-nums">
-                    {transportEstimate.formulaLabel}
-                  </p>
-                  <div className="flex justify-between gap-2 tabular-nums">
-                    <span className="text-[#6B6B6B]">Per orang</span>
-                    <span className="font-semibold text-[#181818]">
-                      {formatRupiah(transportEstimate.perPersonMinIdr)} –{" "}
-                      {formatRupiah(transportEstimate.perPersonMaxIdr)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between gap-2 tabular-nums pt-2 border-t border-[#E6E2DA]">
-                    <span className="font-bold text-[#181818]">Total grup</span>
-                    <span className="font-bold text-[#14453D]">
-                      {formatRupiah(transportEstimate.groupMinIdr)} –{" "}
-                      {formatRupiah(transportEstimate.groupMaxIdr)}
-                    </span>
-                  </div>
-                  <a
-                    href={transportEstimate.officialUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 pt-1 text-[12px] font-semibold text-[#14453D] hover:underline"
-                  >
-                    <span>{transportEstimate.officialLabel}</span>
-                    <ExternalGlyph className="w-3 h-3" />
-                  </a>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    lockEstimateToExpenses(
-                      `Estimasi transport ${
-                        transportMode === "darat"
-                          ? "BBM & tol"
-                          : TRANSPORT_RATE_CONFIG[transportMode].label
-                      } (${activeOrigin.name}–${selectedDest.name}${roundTrip ? " PP" : ""})`,
-                      transportEstimate.groupMidIdr,
-                      "transport"
-                    )
-                  }
-                  className="inline-flex min-h-[44px] w-full items-center justify-center rounded-full bg-[#181818] px-5 text-[13px] font-semibold text-white hover:bg-[#14453D] transition-colors"
+            {activeTransportOpt && (
+              <div className="rounded-xl bg-[#F8F7F4] border border-[#E6E2DA] p-3.5 text-[12px] space-y-1">
+                <p className="font-semibold text-[#181818]">
+                  Rincian {activeTransportOpt.label}:
+                </p>
+                <p className="text-[#6B6B6B]">{activeTransportOpt.note}</p>
+                <a
+                  href={activeTransportOpt.officialUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 pt-0.5 font-semibold text-[#14453D] hover:underline"
                 >
-                  Kunci ke Anggaran ({formatRupiah(transportEstimate.groupMidIdr)})
-                </button>
-              </>
+                  <span>{activeTransportOpt.officialLabel}</span>
+                  <ExternalGlyph className="w-3 h-3" />
+                </a>
+              </div>
             )}
           </div>
+
+          {/* 6-Pos Complete Breakdown */}
+          <div className="space-y-4">
+            <h3 className="text-[15px] font-bold text-[#181818]">
+              Rincian lengkap 6 pos biaya
+            </h3>
+
+            <div className="rounded-xl bg-[#F8F7F4] border border-[#E6E2DA] p-4 space-y-3">
+              {detailedBreakdownRows.map((row) => {
+                const pct =
+                  detailedBudget.total_group_idr > 0
+                    ? Math.round(
+                        (row.total_idr / detailedBudget.total_group_idr) * 100
+                      )
+                    : 0;
+                return (
+                  <div
+                    key={row.key}
+                    className="pb-2.5 border-b border-[#E6E2DA]/80 last:border-b-0 last:pb-0 space-y-1"
+                  >
+                    <div className="flex items-baseline justify-between gap-2 text-[13px]">
+                      <span className="font-bold text-[#181818]">
+                        {row.label}
+                      </span>
+                      <span className="shrink-0 font-bold text-[#14453D] tabular-nums">
+                        {formatRupiah(row.total_idr)}{" "}
+                        <span className="text-[11px] font-medium text-[#6B6B6B]">
+                          ({formatRupiah(row.per_pax_idr)}/org · {pct}%)
+                        </span>
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#6B6B6B] leading-snug">
+                      {row.detail}
+                    </p>
+                    {row.subItems &&
+                      row.subItems.filter((s) => s.total_idr > 0).length > 0 && (
+                        <div className="flex flex-wrap gap-x-3 gap-y-0.5 pt-0.5">
+                          {row.subItems
+                            .filter((s) => s.total_idr > 0)
+                            .map((sub) => (
+                              <span
+                                key={sub.label}
+                                className="text-[11px] text-[#6B6B6B] tabular-nums"
+                              >
+                                • {sub.label}:{" "}
+                                <strong className="text-[#181818]">
+                                  {formatRupiah(sub.total_idr)}
+                                </strong>
+                              </span>
+                            ))}
+                        </div>
+                      )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleInsertAllPosToSplitBill}
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-[#14453D] px-5 text-[13px] font-semibold text-white hover:bg-[#0E332D] transition-colors"
+            >
+              {copiedAllPos ? (
+                <>
+                  <CheckGlyph className="w-4 h-4" />
+                  <span>Semua pos masuk ke Split Bill</span>
+                </>
+              ) : (
+                <span>Masukkan Semua Pos ke Split Bill</span>
+              )}
+            </button>
+          </div>
         </div>
+
+        {/* Rincian Pengeluaran Per Hari */}
+        {detailedBudget.dailyBreakdown.length > 0 && (
+          <div className="pt-4 border-t border-[#E6E2DA] space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-[15px] font-bold text-[#181818]">
+                Rincian Harian ({detailedBudget.dailyBreakdown.length} hari)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowDailyBreakdown((prev) => !prev)}
+                className="text-[12px] font-semibold text-[#14453D] hover:underline"
+              >
+                {showDailyBreakdown ? "Ringkas" : "Tampilkan"}
+              </button>
+            </div>
+
+            {showDailyBreakdown && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {detailedBudget.dailyBreakdown.map((dayRow) => (
+                  <div
+                    key={dayRow.dayNumber}
+                    className="rounded-xl border border-[#E6E2DA] bg-[#F8F7F4]/70 p-3 space-y-1.5"
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-[13px] font-bold text-[#181818]">
+                        {dayRow.label}
+                      </span>
+                      <span className="text-[13px] font-extrabold text-[#14453D] tabular-nums">
+                        {formatRupiah(dayRow.total_group_idr)}
+                      </span>
+                    </div>
+                    <p className="text-[11px] font-medium text-[#6B6B6B] tabular-nums">
+                      {formatRupiah(dayRow.per_pax_idr)}/org · {dayRow.spotCount} agenda
+                    </p>
+                    <div className="text-[11px] text-[#6B6B6B] space-y-0.5 tabular-nums border-t border-[#E6E2DA]/70 pt-1.5">
+                      {dayRow.transport_pp_idr > 0 && (
+                        <p>Transport PP: {formatRupiah(dayRow.transport_pp_idr)}</p>
+                      )}
+                      {dayRow.accommodation_idr > 0 && (
+                        <p>Penginapan: {formatRupiah(dayRow.accommodation_idr)}</p>
+                      )}
+                      {dayRow.tickets_activity_idr > 0 && (
+                        <p>
+                          Tiket &amp; Aktivitas: {formatRupiah(dayRow.tickets_activity_idr)}
+                        </p>
+                      )}
+                      <p>Makan &amp; Ngopi: {formatRupiah(dayRow.meals_hangout_idr)}</p>
+                      <p>
+                        Lokal &amp; Parkir:{" "}
+                        {formatRupiah(dayRow.local_transport_parking_idr)}
+                      </p>
+                      {(dayRow.souvenir_idr > 0 || dayRow.buffer_idr > 0) && (
+                        <p>
+                          {dayRow.souvenir_idr > 0
+                            ? `Oleh-oleh: ${formatRupiah(dayRow.souvenir_idr)} · `
+                            : ""}
+                          Cadangan: {formatRupiah(dayRow.buffer_idr)}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Split bill & recorded expenses */}

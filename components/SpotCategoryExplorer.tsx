@@ -33,6 +33,7 @@ function formatDurationShort(min: number): string {
 export function SpotCategoryExplorer() {
   const destinations = useMemo(() => getAllDestinations(), []);
   const [activeCat, setActiveCat] = useState<SpotCategory>("kuliner");
+  const [genzOnly, setGenzOnly] = useState(false);
   const [citySlug, setCitySlug] = useState<string>("semua");
   const [search, setSearch] = useState("");
   const [showAll, setShowAll] = useState(false);
@@ -70,16 +71,27 @@ export function SpotCategoryExplorer() {
     const q = search.trim().toLowerCase();
     return flatSpots.filter((spot) => {
       if (spot.category !== activeCat) return false;
+      if (genzOnly && !spot.is_genz_pick && !spot.vibe_tags.includes("kekinian")) {
+        return false;
+      }
       if (citySlug !== "semua" && spot.destSlug !== citySlug) return false;
       if (q) {
         const freeTag = spot.ticket_idr === 0 ? "gratis free" : "";
         const hay =
-          `${spot.name} ${spot.destName} ${spot.area_cluster} ${spot.short_desc} ${spot.insider_tip} ${spot.best_time} ${freeTag}`.toLowerCase();
+          `${spot.name} ${spot.destName} ${spot.area_cluster} ${spot.short_desc} ${spot.insider_tip} ${spot.price_note} ${spot.best_time} ${freeTag}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [flatSpots, activeCat, citySlug, search]);
+  }, [flatSpots, activeCat, genzOnly, citySlug, search]);
+
+  const genzTotalCount = useMemo(
+    () =>
+      flatSpots.filter(
+        (s) => s.category === activeCat && (s.is_genz_pick || s.vibe_tags.includes("kekinian"))
+      ).length,
+    [flatSpots, activeCat]
+  );
 
   const visibleSpots = showAll ? filteredSpots : filteredSpots.slice(0, 9);
   const activeMeta =
@@ -122,6 +134,23 @@ export function SpotCategoryExplorer() {
             aria-label="Filter spot berdasarkan kategori"
             className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar"
           >
+            <button
+              type="button"
+              aria-pressed={genzOnly}
+              onClick={() => {
+                setGenzOnly((prev) => !prev);
+                setShowAll(false);
+              }}
+              className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full border px-4 text-[13px] font-bold transition-colors whitespace-nowrap tabular-nums ${
+                genzOnly
+                  ? "border-[#C45C3E] bg-[#C45C3E] text-white"
+                  : "border-[#C45C3E]/40 bg-[#C45C3E]/10 text-[#C45C3E] hover:bg-[#C45C3E]/20"
+              }`}
+            >
+              <span>✨ Lagi Hits / Gen Z</span>
+              <span>({genzTotalCount})</span>
+            </button>
+
             {CATEGORIES.map((cat) => {
               const active = activeCat === cat.key;
               return (
@@ -210,8 +239,11 @@ export function SpotCategoryExplorer() {
         ) : (
           <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {visibleSpots.map((spot) => {
-              const vibeParam =
-                spot.category === "kuliner" ? "kuliner" : "rekomendasi";
+              const vibeParam = spot.is_genz_pick
+                ? "kekinian"
+                : spot.category === "kuliner"
+                ? "kuliner"
+                : "rekomendasi";
               const href = `/demo?to=${encodeURIComponent(spot.destSlug)}&days=${spot.recommendedDays}&pax=2&stay=budget&vibe=${vibeParam}`;
 
               return (
@@ -222,13 +254,20 @@ export function SpotCategoryExplorer() {
                   <div className="flex items-start justify-between gap-2">
                     <span className="inline-flex items-center gap-1 rounded-md bg-[#F8F7F4] border border-[#E6E2DA] px-2 py-0.5 text-[11px] font-semibold text-[#181818]">
                       <PinGlyph className="w-3 h-3 text-[#14453D]" />
-                      <span className="truncate max-w-[160px]">{spot.destName}</span>
+                      <span className="truncate max-w-[140px]">{spot.destName}</span>
                     </span>
-                    <span className="shrink-0 text-[12px] font-bold text-[#14453D] tabular-nums">
-                      {spot.ticket_idr === 0
-                        ? "Gratis"
-                        : formatRupiah(spot.ticket_idr)}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {spot.is_genz_pick && (
+                        <span className="rounded-md bg-[#181818] px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                          Gen Z Pick
+                        </span>
+                      )}
+                      <span className="shrink-0 text-[12px] font-bold text-[#14453D] tabular-nums">
+                        {spot.ticket_idr + spot.activity_addon_idr + spot.avg_spend_idr === 0
+                          ? "Gratis"
+                          : `Est. ${formatRupiah(spot.ticket_idr + spot.activity_addon_idr + spot.avg_spend_idr)}`}
+                      </span>
+                    </div>
                   </div>
 
                   <h3 className="mt-2.5 text-[15px] font-bold text-[#181818] leading-snug">
@@ -243,7 +282,11 @@ export function SpotCategoryExplorer() {
                     {spot.short_desc}
                   </p>
 
-                  <p className="mt-2.5 rounded-lg bg-[#F8F7F4] px-2.5 py-1.5 text-[11px] text-[#181818] leading-snug">
+                  <p className="mt-2 text-[11px] font-semibold text-[#14453D] tabular-nums">
+                    {spot.price_note}
+                  </p>
+
+                  <p className="mt-1.5 rounded-lg bg-[#F8F7F4] px-2.5 py-1.5 text-[11px] text-[#181818] leading-snug">
                     <strong className="text-[#B14D31]">Tips:</strong>{" "}
                     {spot.insider_tip}
                   </p>

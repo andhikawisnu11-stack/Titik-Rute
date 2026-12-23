@@ -52,6 +52,15 @@ export interface TransportDetails {
   officialUrl?: string;
 }
 
+export interface SpotCostBreakdown {
+  ticketIdr: number;
+  avgSpendIdr: number;
+  parkingIdr: number;
+  activityAddonIdr: number;
+  priceNote?: string;
+  spotCategory?: "wisata" | "kuliner" | "alam" | "budaya" | "foto" | "oleh_oleh";
+}
+
 export interface TripItem {
   id: string;
   dayNumber: number;
@@ -65,6 +74,7 @@ export interface TripItem {
   lat?: number;
   lng?: number;
   estimateIdr?: number;
+  costBreakdown?: SpotCostBreakdown;
   notes?: string;
   transport?: TransportDetails;
 }

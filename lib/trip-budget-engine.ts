@@ -16,6 +16,7 @@ import type {
   CostTierKey,
   FuelTypeKey,
   SeasonType,
+  SpotCostBreakdown,
   StayStyle,
   TransportMode,
   TripExpense,
@@ -23,6 +24,27 @@ import type {
   TripMember,
   TripOrigin,
 } from "./types/trip";
+
+export const STAY_STYLE_LABELS: Record<StayStyle, string> = {
+  backpacker: "Backpacker / Hostel",
+  budget: "Budget / Hotel Simpel",
+  mid: "Boutique / Estetik",
+  resort: "Villa / Resort",
+};
+
+export interface TransportSubBreakdown {
+  base_fare_total_idr: number;
+  fuel_total_idr: number;
+  toll_total_idr: number;
+  ferry_total_idr: number;
+  transfer_total_idr: number;
+  transfer_label: string | null;
+  toll_label: string | null;
+  crossing_label: string | null;
+  vehicles_needed: number;
+  road_one_way_km: number;
+  liters_needed: number;
+}
 
 export interface TransportOptionComparison {
   mode: TransportMode;
@@ -35,6 +57,13 @@ export interface TransportOptionComparison {
   recommended: boolean;
   officialLabel: string;
   officialUrl: string;
+  sub_breakdown: TransportSubBreakdown;
+}
+
+export interface BudgetSubLine {
+  label: string;
+  total_idr: number;
+  per_pax_idr?: number;
 }
 
 export interface BudgetLineItem {
@@ -49,6 +78,7 @@ export interface BudgetLineItem {
   total_idr: number;
   per_pax_idr: number;
   detail: string;
+  subItems?: BudgetSubLine[];
 }
 
 export interface DetailedTripBudgetBreakdown {
@@ -58,6 +88,50 @@ export interface DetailedTripBudgetBreakdown {
   meals: BudgetLineItem;
   local_transport: BudgetLineItem;
   buffer: BudgetLineItem;
+}
+
+export interface BudgetTierScenario {
+  key: "hemat" | "standar" | "puas";
+  label: string;
+  stayStyle: StayStyle;
+  stayLabel: string;
+  transportMode: TransportMode;
+  transportLabel: string;
+  total_group_idr: number;
+  per_pax_idr: number;
+  highlight: string;
+}
+
+export interface DailyBudgetBreakdown {
+  dayNumber: number;
+  label: string;
+  spotCount: number;
+  spotNames: string[];
+  transport_pp_idr: number;
+  accommodation_idr: number;
+  tickets_activity_idr: number;
+  meals_hangout_idr: number;
+  local_transport_parking_idr: number;
+  souvenir_idr: number;
+  buffer_idr: number;
+  total_group_idr: number;
+  per_pax_idr: number;
+}
+
+export interface DetailedBudgetCostDetails {
+  transportBaseIdr: number;
+  fuelIdr: number;
+  tollIdr: number;
+  ferryIdr: number;
+  terminalTransferIdr: number;
+  ticketOnlyIdr: number;
+  activityAddonIdr: number;
+  mealsBaseIdr: number;
+  cafeHangoutIdr: number;
+  localRideIdr: number;
+  parkingIdr: number;
+  souvenirIdr: number;
+  emergencyBufferIdr: number;
 }
 
 export interface DetailedTripBudget {
@@ -70,15 +144,37 @@ export interface DetailedTripBudget {
   pax: number;
   rooms: number;
   stayStyle: StayStyle;
+  stayStyleLabel: string;
   season: SeasonType;
   selectedMode: TransportMode;
   recommendedMode: TransportMode;
   transportOptions: TransportOptionComparison[];
   breakdown: DetailedTripBudgetBreakdown;
+  costDetails: DetailedBudgetCostDetails;
+  budgetTiers: BudgetTierScenario[];
+  dailyBreakdown: DailyBudgetBreakdown[];
   subtotal_group_idr: number;
   total_group_idr: number;
   per_pax_idr: number;
 }
+
+export type ActiveSpotCostInput = Pick<CuratedSpot, "ticket_idr"> &
+  Partial<
+    Pick<
+      CuratedSpot,
+      | "id"
+      | "name"
+      | "category"
+      | "avg_spend_idr"
+      | "parking_idr"
+      | "activity_addon_idr"
+      | "price_note"
+      | "best_time"
+    >
+  > & { dayNumber?: number };
+
+export type ActiveItemCostInput = Pick<TripItem, "category" | "estimateIdr"> &
+  Partial<Pick<TripItem, "title" | "dayNumber" | "costBreakdown">>;
 
 export interface DetailedBudgetInput {
   origin: TripOrigin;
@@ -90,8 +186,8 @@ export interface DetailedBudgetInput {
   transportMode?: TransportMode;
   fuelType?: FuelTypeKey;
   efficiencyKmPerLiter?: number;
-  activeSpots?: Pick<CuratedSpot, "ticket_idr">[];
-  items?: Pick<TripItem, "category" | "estimateIdr">[];
+  activeSpots?: ActiveSpotCostInput[];
+  items?: ActiveItemCostInput[];
 }
 
 function roundToThousand(value: number): number {
@@ -100,6 +196,13 @@ function roundToThousand(value: number): number {
 
 function roundToFiveThousand(value: number): number {
   return Math.max(0, Math.round(value / 5000) * 5000);
+}
+
+function formatCompactRp(amount: number): string {
+  if (amount >= 1_000_000) {
+    return `Rp${(amount / 1_000_000).toFixed(1).replace(".", ",")} jt`;
+  }
+  return `Rp${Math.round(amount / 1000).toLocaleString("id-ID")} rb`;
 }
 
 export function isCuratedDestination(
@@ -262,6 +365,22 @@ function estimateStraitCrossing(
   };
 }
 
+function resolveTollCorridorLabel(
+  origin: TripOrigin,
+  dest: TripOrigin
+): string | null {
+  if (origin.island_group === "jawa" && dest.island_group === "jawa") {
+    return "Tol Trans Jawa";
+  }
+  if (origin.island_group === "sumatera" && dest.island_group === "sumatera") {
+    return "Tol Trans Sumatera";
+  }
+  const pair = [origin.island_group, dest.island_group].sort().join(":");
+  if (pair === "jawa:sumatera") return "Tol Trans Jawa & Sumatera";
+  if (pair === "bali:jawa") return "Tol Trans Jawa–Probowangi";
+  return null;
+}
+
 export function evaluateTransportOptions(params: {
   origin: TripOrigin;
   destination: TripOrigin;
@@ -289,8 +408,9 @@ export function evaluateTransportOptions(params: {
   const corridor = analyzeRouteCorridor(origin, destination);
   const roadOneWayKm = Math.max(10, Math.round(straightKm * ROAD_WINDING_FACTOR));
   const crossing = estimateStraitCrossing(origin, destination);
+  const transferUnits = Math.max(1, Math.ceil(pax / 3));
 
-  // 1. Pesawat
+  // 1. Pesawat (Tiket + Bagasi PP + Transfer Bandara ↔ Kota PP)
   const sameAirport =
     Boolean(origin.nearest_airport_iata) &&
     origin.nearest_airport_iata === destination.nearest_airport_iata;
@@ -302,17 +422,25 @@ export function evaluateTransportOptions(params: {
   const pesawatDurationMin = pesawatAvailable
     ? Math.max(55, Math.round((straightKm / 720) * 60) + 40)
     : 0;
-  const pesawatTransferAndBagasi = straightKm > 1500 ? 220000 : 140000;
-  const pesawatPerPaxPp = pesawatAvailable
+  const pesawatBaseTicketPpPerPax = pesawatAvailable
     ? roundToFiveThousand(
         Math.max(
-          1050000,
+          980000,
           (TRANSPORT_RATE_CONFIG.pesawat.baseFareIdr +
             straightKm * TRANSPORT_RATE_CONFIG.pesawat.ratePerKmIdr) *
-            2 +
-            pesawatTransferAndBagasi
+            2
         )
       )
+    : 0;
+  const pesawatBaseTotal = pesawatBaseTicketPpPerPax * pax;
+  const pesawatTransferTotal = pesawatAvailable
+    ? roundToFiveThousand(
+        transferUnits * (straightKm > 1200 ? 220000 : 180000)
+      )
+    : 0;
+  const pesawatTotalGroupPp = pesawatBaseTotal + pesawatTransferTotal;
+  const pesawatPerPaxPp = pesawatAvailable
+    ? Math.round(pesawatTotalGroupPp / pax)
     : 0;
   const pesawatLink = buildOfficialTransportLink(
     "pesawat",
@@ -322,22 +450,28 @@ export function evaluateTransportOptions(params: {
     destination.nearest_airport_iata
   );
 
-  // 2. Kereta (KAI)
+  // 2. Kereta (KAI) + Transfer Stasiun ↔ Hotel PP
   const kaiAvailable = isDirectKaiCorridor(origin, destination, straightKm);
   const kaiTrackKm = Math.round(straightKm * 1.18);
   const kaiDurationMin = kaiAvailable
     ? Math.max(50, Math.round((kaiTrackKm / 76) * 60))
     : 0;
-  const kaiPerPaxPp = kaiAvailable
+  const kaiBasePerPaxPp = kaiAvailable
     ? roundToFiveThousand(
         Math.max(
-          140000,
+          130000,
           (TRANSPORT_RATE_CONFIG.kai.baseFareIdr +
             straightKm * TRANSPORT_RATE_CONFIG.kai.ratePerKmIdr) *
             2
         )
       )
     : 0;
+  const kaiBaseTotal = kaiBasePerPaxPp * pax;
+  const kaiTransferTotal = kaiAvailable
+    ? roundToFiveThousand(transferUnits * 80000)
+    : 0;
+  const kaiTotalGroupPp = kaiBaseTotal + kaiTransferTotal;
+  const kaiPerPaxPp = kaiAvailable ? Math.round(kaiTotalGroupPp / pax) : 0;
   const kaiLink = buildOfficialTransportLink(
     "kai",
     origin.name,
@@ -346,12 +480,11 @@ export function evaluateTransportOptions(params: {
     destination.nearest_airport_iata
   );
 
-  // 3. Darat (Mobil/Motor BBM + Tol/Ferry)
+  // 3. Darat (Mobil/Motor BBM Regional + Estimasi Tol + Penyeberangan Ferry)
   const daratAvailable = corridor.roadAllowed;
   const vehiclesNeeded = Math.max(1, Math.ceil(pax / 5));
-  const tollEligible =
-    (origin.island_group === "jawa" || origin.island_group === "sumatera") &&
-    straightKm >= 45;
+  const tollLabel = resolveTollCorridorLabel(origin, destination);
+  const tollEligible = Boolean(tollLabel) && straightKm >= 45;
   const tollOneWayPerVehicle = tollEligible
     ? roundToFiveThousand(Math.min(roadOneWayKm * 920, 880000))
     : 0;
@@ -363,12 +496,16 @@ export function evaluateTransportOptions(params: {
     fuelType,
     tollCostIdr: tollOneWayPerVehicle * 2,
   });
-  const daratTotalGroupPp = daratAvailable
-    ? roundToThousand(
-        vehiclesNeeded *
-          (fuelOneVehiclePp.totalIdr + crossing.ferryCostPerVehiclePp)
-      )
+  const daratFuelTotal = daratAvailable
+    ? roundToThousand(vehiclesNeeded * fuelOneVehiclePp.fuelCostIdr)
     : 0;
+  const daratTollTotal = daratAvailable
+    ? roundToThousand(vehiclesNeeded * fuelOneVehiclePp.tollCostIdr)
+    : 0;
+  const daratFerryTotal = daratAvailable
+    ? roundToThousand(vehiclesNeeded * crossing.ferryCostPerVehiclePp)
+    : 0;
+  const daratTotalGroupPp = daratFuelTotal + daratTollTotal + daratFerryTotal;
   const daratPerPaxPp = daratAvailable
     ? Math.round(daratTotalGroupPp / pax)
     : 0;
@@ -406,6 +543,7 @@ export function evaluateTransportOptions(params: {
         )
       )
     : 0;
+  const busTotalGroupPp = busPerPaxPp * pax;
   const busLink = buildOfficialTransportLink(
     "bus",
     origin.name,
@@ -427,6 +565,7 @@ export function evaluateTransportOptions(params: {
           : Math.max(420000, (190000 + straightKm * 370) * 2)
       )
     : 0;
+  const kapalTotalGroupPp = kapalPerPaxPp * pax;
   const kapalLink = buildOfficialTransportLink(
     "kapal",
     origin.name,
@@ -459,15 +598,25 @@ export function evaluateTransportOptions(params: {
     }
   }
 
+  const daratNoteParts = [
+    `${vehiclesNeeded} mobil (${roadOneWayKm} km/arah): BBM ${formatCompactRp(daratFuelTotal)}`,
+    ...(daratTollTotal > 0
+      ? [`${tollLabel ?? "Tol"} ${formatCompactRp(daratTollTotal)}`]
+      : []),
+    ...(daratFerryTotal > 0
+      ? [`${crossing.crossingLabel ?? "Ferry"} ${formatCompactRp(daratFerryTotal)}`]
+      : []),
+  ];
+
   const options: TransportOptionComparison[] = [
     {
       mode: "pesawat",
       label: "Pesawat",
       duration_minutes: pesawatDurationMin,
       price_per_pax_pp: pesawatPerPaxPp,
-      total_group_pp: pesawatPerPaxPp * pax,
+      total_group_pp: pesawatTotalGroupPp,
       note: pesawatAvailable
-        ? `${origin.nearest_airport_iata}–${destination.nearest_airport_iata} PP · termasuk estimasi bagasi & transfer bandara`
+        ? `${origin.nearest_airport_iata}–${destination.nearest_airport_iata} PP (${formatCompactRp(pesawatBaseTotal)}) + transfer bandara/Damri (${formatCompactRp(pesawatTransferTotal)})`
         : straightKm <= 280 && corridor.sameIsland
         ? "Jarak relatif dekat dalam satu pulau; darat atau kereta lebih efisien."
         : "Bandara komersial terdekat belum terhubung langsung untuk rute ini.",
@@ -475,43 +624,82 @@ export function evaluateTransportOptions(params: {
       recommended: recommendedMode === "pesawat" && pesawatAvailable,
       officialLabel: pesawatLink.officialLabel,
       officialUrl: pesawatLink.officialUrl,
+      sub_breakdown: {
+        base_fare_total_idr: pesawatBaseTotal,
+        fuel_total_idr: 0,
+        toll_total_idr: 0,
+        ferry_total_idr: 0,
+        transfer_total_idr: pesawatTransferTotal,
+        transfer_label: pesawatAvailable ? "Transfer Bandara ↔ Kota PP (Damri/Ojol/Taksi)" : null,
+        toll_label: null,
+        crossing_label: null,
+        vehicles_needed: 0,
+        road_one_way_km: 0,
+        liters_needed: 0,
+      },
     },
     {
       mode: "kai",
       label: "Kereta Api (KAI)",
       duration_minutes: kaiDurationMin,
       price_per_pax_pp: kaiPerPaxPp,
-      total_group_pp: kaiPerPaxPp * pax,
+      total_group_pp: kaiTotalGroupPp,
       note: kaiAvailable
-        ? `Stasiun ${origin.nearest_station_name} ↔ ${destination.nearest_station_name} · bebas macet`
+        ? `Stasiun ${origin.nearest_station_name} ↔ ${destination.nearest_station_name} (${formatCompactRp(kaiBaseTotal)}) + ojol/feeder stasiun (${formatCompactRp(kaiTransferTotal)})`
         : "Jalur kereta api langsung KAI belum tersedia di koridor rute ini.",
       available: kaiAvailable,
       recommended: recommendedMode === "kai" && kaiAvailable,
       officialLabel: kaiLink.officialLabel,
       officialUrl: kaiLink.officialUrl,
+      sub_breakdown: {
+        base_fare_total_idr: kaiBaseTotal,
+        fuel_total_idr: 0,
+        toll_total_idr: 0,
+        ferry_total_idr: 0,
+        transfer_total_idr: kaiTransferTotal,
+        transfer_label: kaiAvailable ? "Transfer Stasiun ↔ Penginapan PP (Ojol/Taksi)" : null,
+        toll_label: null,
+        crossing_label: null,
+        vehicles_needed: 0,
+        road_one_way_km: 0,
+        liters_needed: 0,
+      },
     },
     {
       mode: "darat",
-      label: "Mobil / Darat (BBM)",
+      label: "Road Trip / Mobil",
       duration_minutes: daratDurationMin,
       price_per_pax_pp: daratPerPaxPp,
       total_group_pp: daratTotalGroupPp,
       note: daratAvailable
-        ? `${vehiclesNeeded} mobil (${roadOneWayKm} km sekali jalan)${
-            tollOneWayPerVehicle > 0 ? " + tol" : ""
-          }${crossing.crossingLabel ? ` + ${crossing.crossingLabel}` : ""} · patungan ${pax} org`
+        ? `${daratNoteParts.join(" + ")} · patungan ${pax} org`
         : "Tidak tersambung jalur darat atau feri langsung lintas pulau ini.",
       available: daratAvailable,
       recommended: recommendedMode === "darat" && daratAvailable,
       officialLabel: daratLink.officialLabel,
       officialUrl: daratLink.officialUrl,
+      sub_breakdown: {
+        base_fare_total_idr: 0,
+        fuel_total_idr: daratFuelTotal,
+        toll_total_idr: daratTollTotal,
+        ferry_total_idr: daratFerryTotal,
+        transfer_total_idr: 0,
+        transfer_label: null,
+        toll_label: daratTollTotal > 0 ? tollLabel : null,
+        crossing_label: crossing.crossingLabel,
+        vehicles_needed: daratAvailable ? vehiclesNeeded : 0,
+        road_one_way_km: daratAvailable ? roadOneWayKm : 0,
+        liters_needed: daratAvailable
+          ? Math.round(vehiclesNeeded * fuelOneVehiclePp.litersNeeded * 10) / 10
+          : 0,
+      },
     },
     {
       mode: "bus",
       label: "Bus / Shuttle AKAP",
       duration_minutes: busDurationMin,
       price_per_pax_pp: busPerPaxPp,
-      total_group_pp: busPerPaxPp * pax,
+      total_group_pp: busTotalGroupPp,
       note: busAvailable
         ? `Opsi ekonomis darat ${roadOneWayKm} km${
             crossing.crossingLabel ? ` via ${crossing.crossingLabel}` : ""
@@ -523,13 +711,26 @@ export function evaluateTransportOptions(params: {
       recommended: recommendedMode === "bus" && busAvailable,
       officialLabel: busLink.officialLabel,
       officialUrl: busLink.officialUrl,
+      sub_breakdown: {
+        base_fare_total_idr: busTotalGroupPp,
+        fuel_total_idr: 0,
+        toll_total_idr: 0,
+        ferry_total_idr: 0,
+        transfer_total_idr: 0,
+        transfer_label: null,
+        toll_label: null,
+        crossing_label: crossing.crossingLabel,
+        vehicles_needed: 0,
+        road_one_way_km: busAvailable ? roadOneWayKm : 0,
+        liters_needed: 0,
+      },
     },
     {
       mode: "kapal",
       label: isShortSeaCrossing ? "Kapal Cepat / Feri" : "Kapal Laut (PELNI)",
       duration_minutes: kapalDurationMin,
       price_per_pax_pp: kapalPerPaxPp,
-      total_group_pp: kapalPerPaxPp * pax,
+      total_group_pp: kapalTotalGroupPp,
       note: kapalAvailable
         ? isShortSeaCrossing
           ? "Penyeberangan fast boat / feri penumpang antarpulau."
@@ -539,6 +740,19 @@ export function evaluateTransportOptions(params: {
       recommended: recommendedMode === "kapal" && kapalAvailable,
       officialLabel: kapalLink.officialLabel,
       officialUrl: kapalLink.officialUrl,
+      sub_breakdown: {
+        base_fare_total_idr: kapalTotalGroupPp,
+        fuel_total_idr: 0,
+        toll_total_idr: 0,
+        ferry_total_idr: 0,
+        transfer_total_idr: 0,
+        transfer_label: null,
+        toll_label: null,
+        crossing_label: null,
+        vehicles_needed: 0,
+        road_one_way_km: 0,
+        liters_needed: 0,
+      },
     },
   ];
 
@@ -623,8 +837,158 @@ function resolveLocalTransportDailyGroupCost(
   };
 }
 
-export function calculateDetailedTripBudget(
-  input: DetailedBudgetInput
+interface NormalizedSpotCost {
+  dayNumber: number;
+  title: string;
+  spotCategory: SpotCostBreakdown["spotCategory"] | "other";
+  ticketIdr: number;
+  activityAddonIdr: number;
+  avgSpendIdr: number;
+  parkingIdr: number;
+}
+
+function normalizeActiveCostEntries(
+  input: DetailedBudgetInput,
+  curated: CuratedDestination | null,
+  days: number
+): NormalizedSpotCost[] {
+  const spotByTitle = new Map<string, CuratedSpot>();
+  if (curated) {
+    for (const s of curated.spots) {
+      spotByTitle.set(s.name.trim().toLowerCase(), s);
+    }
+  }
+
+  const out: NormalizedSpotCost[] = [];
+
+  if (input.activeSpots && input.activeSpots.length > 0) {
+    input.activeSpots.forEach((spot, idx) => {
+      const matched = spot.name
+        ? spotByTitle.get(spot.name.trim().toLowerCase())
+        : undefined;
+      const cat = spot.category ?? matched?.category ?? "wisata";
+      const dayNumber = Math.min(
+        days,
+        Math.max(1, spot.dayNumber ?? ((idx % days) + 1))
+      );
+      const rawTicket = Math.max(0, Math.round(spot.ticket_idr ?? 0));
+      const avgSpend = Math.max(
+        0,
+        Math.round(spot.avg_spend_idr ?? matched?.avg_spend_idr ?? 0)
+      );
+      const parking = Math.max(
+        0,
+        Math.round(spot.parking_idr ?? matched?.parking_idr ?? 0)
+      );
+      const activityAddon = Math.max(
+        0,
+        Math.round(spot.activity_addon_idr ?? matched?.activity_addon_idr ?? 0)
+      );
+
+      out.push({
+        dayNumber,
+        title: spot.name ?? matched?.name ?? "Aktivitas Wisata",
+        spotCategory: cat,
+        ticketIdr:
+          cat === "kuliner" || cat === "oleh_oleh"
+            ? avgSpend === 0
+              ? 0
+              : rawTicket
+            : rawTicket,
+        activityAddonIdr: activityAddon,
+        avgSpendIdr:
+          (cat === "kuliner" || cat === "oleh_oleh") && avgSpend === 0
+            ? rawTicket
+            : avgSpend,
+        parkingIdr: parking,
+      });
+    });
+    return out;
+  }
+
+  if (input.items && input.items.length > 0) {
+    for (const item of input.items) {
+      if (item.category === "transport" || item.category === "hotel") continue;
+
+      const dayNumber = Math.min(
+        days,
+        Math.max(1, Math.round(item.dayNumber ?? 1))
+      );
+      const matched = item.title
+        ? spotByTitle.get(item.title.trim().toLowerCase())
+        : undefined;
+      const cb = item.costBreakdown;
+
+      if (cb) {
+        out.push({
+          dayNumber,
+          title: item.title ?? "Agenda",
+          spotCategory:
+            cb.spotCategory ??
+            matched?.category ??
+            (item.category === "kuliner"
+              ? "kuliner"
+              : item.category === "bebas"
+              ? "oleh_oleh"
+              : "wisata"),
+          ticketIdr: Math.max(0, Math.round(cb.ticketIdr)),
+          activityAddonIdr: Math.max(0, Math.round(cb.activityAddonIdr)),
+          avgSpendIdr: Math.max(0, Math.round(cb.avgSpendIdr)),
+          parkingIdr: Math.max(0, Math.round(cb.parkingIdr)),
+        });
+      } else if (matched) {
+        out.push({
+          dayNumber,
+          title: matched.name,
+          spotCategory: matched.category,
+          ticketIdr: matched.ticket_idr,
+          activityAddonIdr: matched.activity_addon_idr,
+          avgSpendIdr: matched.avg_spend_idr,
+          parkingIdr: matched.parking_idr,
+        });
+      } else {
+        const est = Math.max(0, Math.round(item.estimateIdr ?? 0));
+        if (item.category === "kuliner") {
+          out.push({
+            dayNumber,
+            title: item.title ?? "Kuliner",
+            spotCategory: "kuliner",
+            ticketIdr: 0,
+            activityAddonIdr: 0,
+            avgSpendIdr: est,
+            parkingIdr: est > 0 ? 5000 : 0,
+          });
+        } else if (item.category === "bebas") {
+          out.push({
+            dayNumber,
+            title: item.title ?? "Belanja / Bebas",
+            spotCategory: "oleh_oleh",
+            ticketIdr: 0,
+            activityAddonIdr: 0,
+            avgSpendIdr: est,
+            parkingIdr: est > 0 ? 5000 : 0,
+          });
+        } else {
+          out.push({
+            dayNumber,
+            title: item.title ?? "Wisata",
+            spotCategory: "wisata",
+            ticketIdr: est,
+            activityAddonIdr: 0,
+            avgSpendIdr: 0,
+            parkingIdr: est > 0 ? 5000 : 0,
+          });
+        }
+      }
+    }
+  }
+
+  return out;
+}
+
+function computeBudgetCore(
+  input: DetailedBudgetInput,
+  includeTiers: boolean
 ): DetailedTripBudget {
   const days = Math.max(1, Math.min(7, Math.round(input.days)));
   const nights = Math.max(days - 1, 0);
@@ -657,11 +1021,53 @@ export function calculateDetailedTripBudget(
     transportEval.options.find((opt) => opt.available) ??
     transportEval.options[0];
 
-  // 1. Transport PP
+  // 1. Transport PP (with sub-breakdown: base fare / BBM / Tol / Ferry / Airport-Station Transfer)
   const transportTotalIdr = Math.round(selectedOption.total_group_pp);
   const transportPerPaxIdr = Math.round(transportTotalIdr / pax);
+  const tSub = selectedOption.sub_breakdown;
+
+  const transportSubItems: BudgetSubLine[] = [];
+  if (selectedOption.mode === "darat") {
+    if (tSub.fuel_total_idr > 0) {
+      transportSubItems.push({
+        label: `BBM Regional (${tSub.liters_needed} L, ${tSub.vehicles_needed} mobil)`,
+        total_idr: tSub.fuel_total_idr,
+        per_pax_idr: Math.round(tSub.fuel_total_idr / pax),
+      });
+    }
+    if (tSub.toll_total_idr > 0) {
+      transportSubItems.push({
+        label: `${tSub.toll_label ?? "Estimasi Tarif Tol"} PP`,
+        total_idr: tSub.toll_total_idr,
+        per_pax_idr: Math.round(tSub.toll_total_idr / pax),
+      });
+    }
+    if (tSub.ferry_total_idr > 0) {
+      transportSubItems.push({
+        label: `Penyeberangan ${tSub.crossing_label ?? "Ferry"} PP`,
+        total_idr: tSub.ferry_total_idr,
+        per_pax_idr: Math.round(tSub.ferry_total_idr / pax),
+      });
+    }
+  } else {
+    if (tSub.base_fare_total_idr > 0) {
+      transportSubItems.push({
+        label: `Tiket ${selectedOption.label} PP (${pax} org)`,
+        total_idr: tSub.base_fare_total_idr,
+        per_pax_idr: Math.round(tSub.base_fare_total_idr / pax),
+      });
+    }
+    if (tSub.transfer_total_idr > 0) {
+      transportSubItems.push({
+        label: tSub.transfer_label ?? "Transfer Bandara/Stasiun PP",
+        total_idr: tSub.transfer_total_idr,
+        per_pax_idr: Math.round(tSub.transfer_total_idr / pax),
+      });
+    }
+  }
 
   // 2. Accommodation (1-day trip = Rp0)
+  const stayStyleLabel = STAY_STYLE_LABELS[input.stayStyle];
   const baseHotelNightly = resolveHotelNightlyRate(
     input.stayStyle,
     destination,
@@ -674,56 +1080,171 @@ export function calculateDetailedTripBudget(
     nights === 0 ? 0 : rooms * nights * adjustedHotelNightly;
   const accommodationPerPaxIdr = Math.round(accommodationTotalIdr / pax);
 
-  // 3. Tickets (summed directly from active spots or itinerary items * pax)
-  let ticketSumPerPax = 0;
-  let spotCount = 0;
-  if (input.activeSpots) {
-    for (const spot of input.activeSpots) {
-      const fee = Math.max(0, Math.round(spot.ticket_idr ?? 0));
-      ticketSumPerPax += fee;
-      spotCount += 1;
-    }
-  } else if (input.items) {
-    for (const item of input.items) {
-      if (item.category === "transport" || item.category === "hotel") continue;
-      const fee = Math.max(0, Math.round(item.estimateIdr ?? 0));
-      ticketSumPerPax += fee;
-      spotCount += 1;
-    }
-  }
-  const ticketsTotalIdr = ticketSumPerPax * pax;
-  const ticketsPerPaxIdr = ticketSumPerPax;
-
-  // 4. Meals
-  const mealDailyPerPax = resolveMealDailyRate(
+  // 3-6. Per-day aggregation from normalized itinerary spots (prevents double counting!)
+  const normalizedSpots = normalizeActiveCostEntries(input, curated, days);
+  const mealDailyBasePerPax = resolveMealDailyRate(
     input.stayStyle,
     destination,
     curated
   );
-  const mealsTotalIdr = mealDailyPerPax * days * pax;
-  const mealsPerPaxIdr = mealDailyPerPax * days;
-
-  // 5. Local Transport
   const localConfig = resolveLocalTransportDailyGroupCost(
     pax,
     destination,
     curated
   );
-  const localTransportTotalIdr = localConfig.dailyGroupIdr * days;
+  const vehiclesLocal = Math.max(1, Math.ceil(pax / 5));
+
+  let ticketOnlyTotalIdr = 0;
+  let activityAddonTotalIdr = 0;
+  let mealsBaseTotalIdr = 0;
+  let cafeHangoutTotalIdr = 0;
+  let localRideTotalIdr = 0;
+  let parkingTotalIdr = 0;
+  let souvenirSpotTotalIdr = 0;
+  let activityAddonSpotCount = 0;
+  let cafeCulinarySpotCount = 0;
+  let souvenirSpotCount = 0;
+
+  const dailyBuckets: Omit<DailyBudgetBreakdown, "buffer_idr" | "total_group_idr" | "per_pax_idr">[] = [];
+
+  for (let day = 1; day <= days; day += 1) {
+    const daySpots = normalizedSpots.filter((s) => s.dayNumber === day);
+
+    let dayTickets = 0;
+    let dayAddons = 0;
+    let dayCulinarySpotsSpendPerPax = 0;
+    let dayNonCulinarySpendPerPax = 0;
+    let dayCulinaryCount = 0;
+    let daySouvenirPerPax = 0;
+    let dayParking = 0;
+
+    for (const s of daySpots) {
+      dayTickets += s.ticketIdr;
+      dayAddons += s.activityAddonIdr;
+      if (s.activityAddonIdr > 0) activityAddonSpotCount += 1;
+
+      // Parking scales by number of vehicles/scooters needed for the group
+      const spotParkingGroup =
+        s.parkingIdr > 0
+          ? s.parkingIdr * (pax <= 2 ? 1 : vehiclesLocal)
+          : 0;
+      dayParking += spotParkingGroup;
+
+      if (s.spotCategory === "oleh_oleh") {
+        daySouvenirPerPax += s.avgSpendIdr;
+        if (s.avgSpendIdr > 0) souvenirSpotCount += 1;
+      } else if (s.spotCategory === "kuliner") {
+        dayCulinarySpotsSpendPerPax += s.avgSpendIdr;
+        if (s.avgSpendIdr > 0) {
+          dayCulinaryCount += 1;
+          cafeCulinarySpotCount += 1;
+        }
+      } else if (s.avgSpendIdr > 0) {
+        dayNonCulinarySpendPerPax += s.avgSpendIdr;
+        cafeCulinarySpotCount += 1;
+      }
+    }
+
+    // Anti-double-counting: each culinary spot replaces 35% of base daily meals (max 70%)
+    const mealReplacementRatio = Math.min(0.7, dayCulinaryCount * 0.35);
+    const remainingBaseMealPerPax = roundToThousand(
+      mealDailyBasePerPax * (1 - mealReplacementRatio)
+    );
+    const dayCafeSpendPerPax =
+      dayCulinarySpotsSpendPerPax + dayNonCulinarySpendPerPax;
+
+    const dayMealsBaseGroup = remainingBaseMealPerPax * pax;
+    const dayCafeGroup = dayCafeSpendPerPax * pax;
+    const dayMealsAndHangoutGroup = dayMealsBaseGroup + dayCafeGroup;
+
+    const dayTicketsGroup = dayTickets * pax;
+    const dayAddonsGroup = dayAddons * pax;
+    const daySouvenirGroup = daySouvenirPerPax * pax;
+    const dayLocalRideGroup = localConfig.dailyGroupIdr;
+
+    const dayTransportShare =
+      days === 1
+        ? transportTotalIdr
+        : day === 1
+        ? Math.round(transportTotalIdr / 2)
+        : day === days
+        ? transportTotalIdr - Math.round(transportTotalIdr / 2)
+        : 0;
+
+    const dayAccommodation =
+      day <= nights ? rooms * adjustedHotelNightly : 0;
+
+    ticketOnlyTotalIdr += dayTicketsGroup;
+    activityAddonTotalIdr += dayAddonsGroup;
+    mealsBaseTotalIdr += dayMealsBaseGroup;
+    cafeHangoutTotalIdr += dayCafeGroup;
+    localRideTotalIdr += dayLocalRideGroup;
+    parkingTotalIdr += dayParking;
+    souvenirSpotTotalIdr += daySouvenirGroup;
+
+    dailyBuckets.push({
+      dayNumber: day,
+      label: `Hari ${day}`,
+      spotCount: daySpots.length,
+      spotNames: daySpots.slice(0, 4).map((s) => s.title),
+      transport_pp_idr: dayTransportShare,
+      accommodation_idr: dayAccommodation,
+      tickets_activity_idr: dayTicketsGroup + dayAddonsGroup,
+      meals_hangout_idr: dayMealsAndHangoutGroup,
+      local_transport_parking_idr: dayLocalRideGroup + dayParking,
+      souvenir_idr: daySouvenirGroup,
+    });
+  }
+
+  const ticketsTotalIdr = ticketOnlyTotalIdr + activityAddonTotalIdr;
+  const ticketsPerPaxIdr = Math.round(ticketsTotalIdr / pax);
+
+  const mealsTotalIdr = mealsBaseTotalIdr + cafeHangoutTotalIdr;
+  const mealsPerPaxIdr = Math.round(mealsTotalIdr / pax);
+
+  const localTransportTotalIdr = localRideTotalIdr + parkingTotalIdr;
   const localTransportPerPaxIdr = Math.round(localTransportTotalIdr / pax);
 
-  // 6. Buffer (10% of subtotal for emergency & souvenirs)
-  const subtotalGroupIdr =
+  // Subtotal before emergency buffer (includes explicit souvenir spots)
+  const coreBeforeBuffer =
     transportTotalIdr +
     accommodationTotalIdr +
     ticketsTotalIdr +
     mealsTotalIdr +
-    localTransportTotalIdr;
-  const bufferTotalIdr = Math.round(subtotalGroupIdr * 0.1);
-  const bufferPerPaxIdr = Math.round(bufferTotalIdr / pax);
+    localTransportTotalIdr +
+    souvenirSpotTotalIdr;
 
-  const totalGroupIdr = subtotalGroupIdr + bufferTotalIdr;
+  const emergencyBufferTotalIdr = Math.round(coreBeforeBuffer * 0.1);
+  const bufferWithSouvenirTotalIdr = souvenirSpotTotalIdr + emergencyBufferTotalIdr;
+  const bufferPerPaxIdr = Math.round(bufferWithSouvenirTotalIdr / pax);
+
+  const subtotalGroupIdr = coreBeforeBuffer;
+  const totalGroupIdr = coreBeforeBuffer + emergencyBufferTotalIdr;
   const perPaxIdr = Math.round(totalGroupIdr / pax);
+
+  // Build mathematically consistent dailyBreakdown whose sum equals totalGroupIdr
+  let runningBuffer = 0;
+  const dailyBreakdown: DailyBudgetBreakdown[] = dailyBuckets.map((b, idx) => {
+    const dayCore =
+      b.transport_pp_idr +
+      b.accommodation_idr +
+      b.tickets_activity_idr +
+      b.meals_hangout_idr +
+      b.local_transport_parking_idr +
+      b.souvenir_idr;
+    const isLast = idx === dailyBuckets.length - 1;
+    const dayBuffer = isLast
+      ? Math.max(0, emergencyBufferTotalIdr - runningBuffer)
+      : Math.round(dayCore * 0.1);
+    runningBuffer += dayBuffer;
+    const dayTotal = dayCore + dayBuffer;
+    return {
+      ...b,
+      buffer_idr: dayBuffer,
+      total_group_idr: dayTotal,
+      per_pax_idr: Math.round(dayTotal / pax),
+    };
+  });
 
   const breakdown: DetailedTripBudgetBreakdown = {
     transport_pp: {
@@ -732,6 +1253,7 @@ export function calculateDetailedTripBudget(
       total_idr: transportTotalIdr,
       per_pax_idr: transportPerPaxIdr,
       detail: selectedOption.note,
+      subItems: transportSubItems,
     },
     accommodation: {
       key: "accommodation",
@@ -741,40 +1263,198 @@ export function calculateDetailedTripBudget(
       detail:
         nights === 0
           ? "Trip 1 hari tanpa menginap (Rp0)"
-          : `${rooms} kamar × ${nights} malam (${input.stayStyle})`,
+          : `${rooms} kamar × ${nights} malam · ${stayStyleLabel}`,
     },
     tickets: {
       key: "tickets",
-      label: "Tiket Wisata & Aktivitas",
+      label: "Tiket Masuk & Aktivitas Khusus",
       total_idr: ticketsTotalIdr,
       per_pax_idr: ticketsPerPaxIdr,
       detail:
-        spotCount > 0
-          ? `Akumulasi ${spotCount} spot itinerary aktif × ${pax} org`
+        normalizedSpots.length > 0
+          ? `${normalizedSpots.length} agenda aktif × ${pax} org${
+              activityAddonSpotCount > 0
+                ? ` (termasuk ${activityAddonSpotCount} aktivitas khusus: Jeep/fastboat/snorkel)`
+                : ""
+            }`
           : "Belum ada tiket spot berbayar di itinerary",
+      subItems: [
+        {
+          label: "Tiket Masuk Destinasi",
+          total_idr: ticketOnlyTotalIdr,
+          per_pax_idr: Math.round(ticketOnlyTotalIdr / pax),
+        },
+        ...(activityAddonTotalIdr > 0
+          ? [
+              {
+                label: "Aktivitas Khusus (Jeep / Fastboat / Snorkel / Tour)",
+                total_idr: activityAddonTotalIdr,
+                per_pax_idr: Math.round(activityAddonTotalIdr / pax),
+              },
+            ]
+          : []),
+      ],
     },
     meals: {
       key: "meals",
-      label: "Konsumsi & Makan Harian",
+      label: "Makan Harian & Ngopi/Nongkrong",
       total_idr: mealsTotalIdr,
       per_pax_idr: mealsPerPaxIdr,
-      detail: `${days} hari × ${pax} org (gaya ${input.stayStyle})`,
+      detail: `${days} hari × ${pax} org · bebas hitung ganda${
+        cafeCulinarySpotCount > 0
+          ? ` (${cafeCulinarySpotCount} spot kuliner/kafe masuk jadwal)`
+          : ""
+      }`,
+      subItems: [
+        {
+          label: "Makan Utama Harian (proporsional)",
+          total_idr: mealsBaseTotalIdr,
+          per_pax_idr: Math.round(mealsBaseTotalIdr / pax),
+        },
+        ...(cafeHangoutTotalIdr > 0
+          ? [
+              {
+                label: "Ngopi Skena / Kafe / Kuliner Viral di Jadwal",
+                total_idr: cafeHangoutTotalIdr,
+                per_pax_idr: Math.round(cafeHangoutTotalIdr / pax),
+              },
+            ]
+          : []),
+      ],
     },
     local_transport: {
       key: "local_transport",
-      label: "Transport Lokal",
+      label: "Transport Lokal & Parkir",
       total_idr: localTransportTotalIdr,
       per_pax_idr: localTransportPerPaxIdr,
-      detail: `${localConfig.unitLabel} × ${days} hari di ${destination.name}`,
+      detail: `${localConfig.unitLabel} × ${days} hari di ${destination.name}${
+        parkingTotalIdr > 0 ? " + retribusi parkir spot" : ""
+      }`,
+      subItems: [
+        {
+          label: `Mobilitas Lokal (${localConfig.unitLabel})`,
+          total_idr: localRideTotalIdr,
+          per_pax_idr: Math.round(localRideTotalIdr / pax),
+        },
+        ...(parkingTotalIdr > 0
+          ? [
+              {
+                label: "Parkir & Retribusi Kunjungan",
+                total_idr: parkingTotalIdr,
+                per_pax_idr: Math.round(parkingTotalIdr / pax),
+              },
+            ]
+          : []),
+      ],
     },
     buffer: {
       key: "buffer",
-      label: "Dana Darurat & Oleh-Oleh (10%)",
-      total_idr: bufferTotalIdr,
+      label: "Oleh-Oleh & Dana Darurat (10%)",
+      total_idr: bufferWithSouvenirTotalIdr,
       per_pax_idr: bufferPerPaxIdr,
-      detail: "Cadangan 10% dari subtotal untuk tak terduga & buah tangan",
+      detail:
+        souvenirSpotCount > 0
+          ? `Termasuk belanja di ${souvenirSpotCount} spot oleh-oleh/thrift + buffer darurat 10%`
+          : "Cadangan 10% dari subtotal untuk tak terduga & buah tangan",
+      subItems: [
+        ...(souvenirSpotTotalIdr > 0
+          ? [
+              {
+                label: "Belanja Oleh-Oleh / Thrift di Jadwal",
+                total_idr: souvenirSpotTotalIdr,
+                per_pax_idr: Math.round(souvenirSpotTotalIdr / pax),
+              },
+            ]
+          : []),
+        {
+          label: "Dana Darurat (10% Subtotal)",
+          total_idr: emergencyBufferTotalIdr,
+          per_pax_idr: Math.round(emergencyBufferTotalIdr / pax),
+        },
+      ],
     },
   };
+
+  const costDetails: DetailedBudgetCostDetails = {
+    transportBaseIdr: tSub.base_fare_total_idr,
+    fuelIdr: tSub.fuel_total_idr,
+    tollIdr: tSub.toll_total_idr,
+    ferryIdr: tSub.ferry_total_idr,
+    terminalTransferIdr: tSub.transfer_total_idr,
+    ticketOnlyIdr: ticketOnlyTotalIdr,
+    activityAddonIdr: activityAddonTotalIdr,
+    mealsBaseIdr: mealsBaseTotalIdr,
+    cafeHangoutIdr: cafeHangoutTotalIdr,
+    localRideIdr: localRideTotalIdr,
+    parkingIdr: parkingTotalIdr,
+    souvenirIdr: souvenirSpotTotalIdr,
+    emergencyBufferIdr: emergencyBufferTotalIdr,
+  };
+
+  // 7. 3 Quick Comparison Scenarios (Hemat / Standar / Puas)
+  let budgetTiers: BudgetTierScenario[] = [];
+  if (includeTiers) {
+    const availableOpts = transportEval.options.filter((o) => o.available);
+    const cheapestOpt =
+      [...availableOpts].sort((a, b) => a.total_group_pp - b.total_group_pp)[0] ??
+      selectedOption;
+    const comfortOpt =
+      availableOpts.find((o) => o.mode === "pesawat") ??
+      availableOpts.find((o) => o.mode === "kai") ??
+      availableOpts.find((o) => o.mode === "darat") ??
+      selectedOption;
+    const standardOpt =
+      availableOpts.find((o) => o.recommended) ?? selectedOption;
+
+    const hematBudget = computeBudgetCore(
+      { ...input, stayStyle: "backpacker", transportMode: cheapestOpt.mode },
+      false
+    );
+    const standarBudget = computeBudgetCore(
+      { ...input, stayStyle: "mid", transportMode: standardOpt.mode },
+      false
+    );
+    const puasBudget = computeBudgetCore(
+      { ...input, stayStyle: "resort", transportMode: comfortOpt.mode },
+      false
+    );
+
+    budgetTiers = [
+      {
+        key: "hemat",
+        label: "Hemat (Backpacker)",
+        stayStyle: "backpacker",
+        stayLabel: STAY_STYLE_LABELS.backpacker,
+        transportMode: cheapestOpt.mode,
+        transportLabel: cheapestOpt.label,
+        total_group_idr: hematBudget.total_group_idr,
+        per_pax_idr: hematBudget.per_pax_idr,
+        highlight: `${STAY_STYLE_LABELS.backpacker} + ${cheapestOpt.label}`,
+      },
+      {
+        key: "standar",
+        label: "Standar (Nyaman)",
+        stayStyle: "mid",
+        stayLabel: STAY_STYLE_LABELS.mid,
+        transportMode: standardOpt.mode,
+        transportLabel: standardOpt.label,
+        total_group_idr: standarBudget.total_group_idr,
+        per_pax_idr: standarBudget.per_pax_idr,
+        highlight: `${STAY_STYLE_LABELS.mid} + ${standardOpt.label}`,
+      },
+      {
+        key: "puas",
+        label: "Puas (Estetik / Resort)",
+        stayStyle: "resort",
+        stayLabel: STAY_STYLE_LABELS.resort,
+        transportMode: comfortOpt.mode,
+        transportLabel: comfortOpt.label,
+        total_group_idr: puasBudget.total_group_idr,
+        per_pax_idr: puasBudget.per_pax_idr,
+        highlight: `${STAY_STYLE_LABELS.resort} + ${comfortOpt.label}`,
+      },
+    ];
+  }
 
   return {
     origin: input.origin,
@@ -786,15 +1466,25 @@ export function calculateDetailedTripBudget(
     pax,
     rooms,
     stayStyle: input.stayStyle,
+    stayStyleLabel,
     season,
     selectedMode: selectedOption.mode,
     recommendedMode: transportEval.recommendedMode,
     transportOptions: transportEval.options,
     breakdown,
+    costDetails,
+    budgetTiers,
+    dailyBreakdown,
     subtotal_group_idr: subtotalGroupIdr,
     total_group_idr: totalGroupIdr,
     per_pax_idr: perPaxIdr,
   };
+}
+
+export function calculateDetailedTripBudget(
+  input: DetailedBudgetInput
+): DetailedTripBudget {
+  return computeBudgetCore(input, true);
 }
 
 export function buildInitialExpensesFromBudget(
@@ -833,31 +1523,31 @@ export function buildInitialExpensesFromBudget(
     },
     {
       suffix: "hotel",
-      title: `Estimasi Penginapan ${budget.destination.name} (${budget.nights} malam, ${budget.rooms} kamar)`,
+      title: `Estimasi Penginapan ${budget.destination.name} (${budget.nights} malam, ${budget.rooms} kamar · ${budget.stayStyleLabel})`,
       category: "hotel",
       amountIdr: budget.breakdown.accommodation.total_idr,
     },
     {
       suffix: "tickets",
-      title: `Estimasi Tiket & Aktivitas ${budget.destination.name}`,
+      title: `Estimasi Tiket & Aktivitas Khusus ${budget.destination.name}`,
       category: "wisata",
       amountIdr: budget.breakdown.tickets.total_idr,
     },
     {
       suffix: "meals",
-      title: `Estimasi Makan Harian (${budget.days} hari, ${budget.pax} org)`,
+      title: `Estimasi Makan & Ngopi/Nongkrong (${budget.days} hari, ${budget.pax} org)`,
       category: "kuliner",
       amountIdr: budget.breakdown.meals.total_idr,
     },
     {
       suffix: "local-transport",
-      title: `Estimasi Transport Lokal ${budget.destination.name}`,
+      title: `Estimasi Transport Lokal & Parkir ${budget.destination.name}`,
       category: "transport",
       amountIdr: budget.breakdown.local_transport.total_idr,
     },
     {
       suffix: "buffer",
-      title: "Estimasi Dana Darurat & Oleh-Oleh (10%)",
+      title: "Estimasi Oleh-Oleh & Dana Darurat (10%)",
       category: "umum",
       amountIdr: budget.breakdown.buffer.total_idr,
     },

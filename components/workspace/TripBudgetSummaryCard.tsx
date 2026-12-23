@@ -2,7 +2,12 @@
 
 import { useMemo, useState } from "react";
 import { findOriginHubByCodeOrName } from "@/lib/data/origin-hubs";
-import { formatRupiah } from "@/lib/split-bill";
+import {
+  computeMemberBalances,
+  formatRupiah,
+  formatWhatsAppSummary,
+  simplifyDebts,
+} from "@/lib/split-bill";
 import {
   formatDurationLabel,
   formatLocalTime,
@@ -54,50 +59,11 @@ function formatCompactIdr(amount: number): string {
   return `Rp${Math.round(amount / 1000).toLocaleString("id-ID")} rb`;
 }
 
-function buildPlanWhatsAppSummary(
-  trip: TripDraft,
-  budget: DetailedTripBudget
-): string {
-  const lines: string[] = [
-    `*Rencana Perjalanan · TitikRute*`,
-    `${trip.title} (${trip.daysCount}H${Math.max(0, trip.daysCount - 1)}M · ${trip.members.length} orang)`,
-    `Rute: ${budget.origin.name} → ${budget.destination.name} (${budget.breakdown.transport_pp.label})`,
-    "",
-    `*Estimasi Biaya (6 Pos)*`,
-    `• Total rombongan: ${formatRupiah(budget.total_group_idr)}`,
-    `• Per orang: ${formatRupiah(budget.per_pax_idr)}`,
-    `  - Transport PP: ${formatRupiah(budget.breakdown.transport_pp.total_idr)}`,
-    `  - Penginapan: ${formatRupiah(budget.breakdown.accommodation.total_idr)}`,
-    `  - Tiket Wisata: ${formatRupiah(budget.breakdown.tickets.total_idr)}`,
-    `  - Makan & Kuliner: ${formatRupiah(budget.breakdown.meals.total_idr)}`,
-    `  - Transport Lokal: ${formatRupiah(budget.breakdown.local_transport.total_idr)}`,
-    `  - Cadangan & Oleh-oleh (10%): ${formatRupiah(budget.breakdown.buffer.total_idr)}`,
-    "",
-    `*Ringkasan Jadwal*`,
-  ];
-
-  for (let d = 1; d <= trip.daysCount; d += 1) {
-    const dayItems = trip.items
-      .filter((i) => i.dayNumber === d)
-      .sort((a, b) => a.sortOrder - b.sortOrder);
-    if (dayItems.length === 0) continue;
-    const summaryTitles = dayItems
-      .slice(0, 4)
-      .map(
-        (item) =>
-          `${formatLocalTime(
-            item.startUtcIso,
-            item.transport?.originTimezone ?? item.timezone
-          ).slice(0, 5)} ${item.title}`
-      )
-      .join(" · ");
-    lines.push(`Hari ${d}: ${summaryTitles}`);
-  }
-
-  lines.push("");
-  lines.push("Disusun dengan TitikRute — estimasi bersifat referensi.");
-  return lines.join("\n");
-}
+const TIER_SHORT_TITLES: Record<"hemat" | "standar" | "puas", string> = {
+  hemat: "Hemat",
+  standar: "Standar",
+  puas: "Puas / Estetik",
+};
 
 interface TripBudgetSummaryCardProps {
   trip: TripDraft;
@@ -120,6 +86,7 @@ export function TripBudgetSummaryCard({
   onJumpToSplitBill,
 }: TripBudgetSummaryCardProps) {
   const [expanded, setExpanded] = useState(true);
+  const [showDaily, setShowDaily] = useState(false);
   const [copiedSplit, setCopiedSplit] = useState(false);
   const [copiedWa, setCopiedWa] = useState(false);
 
@@ -183,7 +150,18 @@ export function TripBudgetSummaryCard({
   };
 
   const handleShareWhatsApp = async () => {
-    const text = buildPlanWhatsAppSummary(trip, budget);
+    const balances = computeMemberBalances(trip.members, trip.expenses);
+    const transfers = simplifyDebts(balances);
+    const shareUrl = trip.shareSlug
+      ? `${window.location.origin}/s/${trip.shareSlug}`
+      : undefined;
+    const text = formatWhatsAppSummary(
+      trip,
+      balances,
+      transfers,
+      shareUrl,
+      budget
+    );
     try {
       await navigator.clipboard.writeText(text);
       setCopiedWa(true);
@@ -367,7 +345,7 @@ export function TripBudgetSummaryCard({
                             {formatRupiah(row.total_idr)}
                           </span>
                           <span className="ml-1.5 text-[11px] text-[#6B6B6B]">
-                            ({formatRupiah(row.per_pax_idr)}/org)
+                            ({formatRupiah(row.per_pax_idr)}/org · {pct}%)
                           </span>
                         </div>
                       </div>
@@ -377,10 +355,96 @@ export function TripBudgetSummaryCard({
                           style={{ width: `${Math.max(row.total_idr > 0 ? 4 : 0, pct)}%` }}
                         />
                       </div>
+                      {row.subItems && row.subItems.length > 0 && row.total_idr > 0 && (
+                        <div className="flex flex-wrap gap-x-4 gap-y-0.5 pt-0.5 pl-1">
+                          {row.subItems
+                            .filter((sub) => sub.total_idr > 0)
+                            .map((sub) => (
+                              <span
+                                key={sub.label}
+                                className="text-[11px] text-[#6B6B6B] tabular-nums"
+                              >
+                                • {sub.label}:{" "}
+                                <strong className="font-semibold text-[#181818]">
+                                  {formatRupiah(sub.total_idr)}
+                                </strong>
+                              </span>
+                            ))}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
               </div>
+
+              {/* Per-day cost breakdown toggle */}
+              {budget.dailyBreakdown.length > 0 && (
+                <div className="pt-3 border-t border-[#E6E2DA]">
+                  <button
+                    type="button"
+                    onClick={() => setShowDaily((prev) => !prev)}
+                    aria-expanded={showDaily}
+                    className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#14453D] hover:underline"
+                  >
+                    <span>
+                      {showDaily
+                        ? "Sembunyikan Rincian Harian"
+                        : `Rincian Harian (${budget.dailyBreakdown.length} hari)`}
+                    </span>
+                    <ChevronDownGlyph
+                      className={`w-3.5 h-3.5 transition-transform ${
+                        showDaily ? "rotate-180" : "rotate-0"
+                      }`}
+                    />
+                  </button>
+
+                  {showDaily && (
+                    <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {budget.dailyBreakdown.map((dayRow) => (
+                        <div
+                          key={dayRow.dayNumber}
+                          className="rounded-lg border border-[#E6E2DA] bg-[#F8F7F4]/70 p-2.5 space-y-1"
+                        >
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="text-[12px] font-bold text-[#181818]">
+                              {dayRow.label}
+                            </span>
+                            <span className="text-[12px] font-extrabold text-[#14453D] tabular-nums">
+                              {formatRupiah(dayRow.total_group_idr)}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#6B6B6B] tabular-nums">
+                            {formatRupiah(dayRow.per_pax_idr)}/org ·{" "}
+                            {dayRow.spotCount} agenda
+                          </p>
+                          <div className="text-[10px] text-[#6B6B6B] space-y-0.5 tabular-nums">
+                            {dayRow.transport_pp_idr > 0 && (
+                              <p>Transport PP: {formatCompactIdr(dayRow.transport_pp_idr)}</p>
+                            )}
+                            {dayRow.accommodation_idr > 0 && (
+                              <p>Penginapan: {formatCompactIdr(dayRow.accommodation_idr)}</p>
+                            )}
+                            {dayRow.tickets_activity_idr > 0 && (
+                              <p>Tiket &amp; Aktivitas: {formatCompactIdr(dayRow.tickets_activity_idr)}</p>
+                            )}
+                            <p>
+                              Makan &amp; Ngopi: {formatCompactIdr(dayRow.meals_hangout_idr)} · Lokal &amp; Parkir: {formatCompactIdr(dayRow.local_transport_parking_idr)}
+                            </p>
+                            {(dayRow.souvenir_idr > 0 || dayRow.buffer_idr > 0) && (
+                              <p>
+                                {dayRow.souvenir_idr > 0
+                                  ? `Oleh-oleh: ${formatCompactIdr(dayRow.souvenir_idr)} · `
+                                  : ""}
+                                Cadangan 10%: {formatCompactIdr(dayRow.buffer_idr)}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Quick action box: Copy to Split Bill + Share WhatsApp + Official ticket link */}
@@ -403,12 +467,12 @@ export function TripBudgetSummaryCard({
                   {copiedSplit ? (
                     <>
                       <CheckGlyph className="w-4 h-4" />
-                      <span>Tersalin ke Split Bill</span>
+                      <span>Semua pos masuk Split Bill</span>
                     </>
                   ) : (
                     <>
                       <SplitBillGlyph className="w-4 h-4" />
-                      <span>Salin ke Split Bill</span>
+                      <span>Masukkan Semua Pos ke Split Bill</span>
                     </>
                   )}
                 </button>
@@ -464,6 +528,50 @@ export function TripBudgetSummaryCard({
               })()}
             </div>
           </div>
+
+          {/* 3-Tier Quick Budget Scenarios */}
+          {budget.budgetTiers.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {budget.budgetTiers.map((tier) => {
+                const isCurrent =
+                  trip.stayStyle === tier.stayStyle &&
+                  budget.selectedMode === tier.transportMode;
+                return (
+                  <button
+                    key={tier.key}
+                    type="button"
+                    aria-pressed={isCurrent}
+                    onClick={() => {
+                      onChangeStayStyle(tier.stayStyle);
+                      const matchedOpt = budget.transportOptions.find(
+                        (o) => o.mode === tier.transportMode && o.available
+                      );
+                      if (matchedOpt) {
+                        onSelectTransportMode(tier.transportMode, matchedOpt);
+                      }
+                    }}
+                    className={`rounded-xl border p-3 text-left transition-all ${
+                      isCurrent
+                        ? "border-[#14453D] bg-[#FFFFFF] ring-1 ring-[#14453D]"
+                        : "border-[#E6E2DA] bg-[#FFFFFF]/85 hover:border-[#181818]/35"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[13px] font-bold text-[#181818]">
+                        {TIER_SHORT_TITLES[tier.key]}
+                      </span>
+                      <span className="text-[13px] font-extrabold text-[#14453D] tabular-nums">
+                        {formatCompactIdr(tier.per_pax_idr)}/org
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] text-[#6B6B6B] tabular-nums">
+                      Total {formatRupiah(tier.total_group_idr)} · {tier.highlight}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
     </section>

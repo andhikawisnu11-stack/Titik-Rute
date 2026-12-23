@@ -26,7 +26,13 @@ type RegionTabKey =
   | "sumatera"
   | "sulawesi_timur";
 
-type StyleFilterKey = "semua" | "santai" | "kuliner" | "keluarga" | "bahari";
+type StyleFilterKey =
+  | "semua"
+  | "kekinian"
+  | "santai"
+  | "kuliner"
+  | "keluarga"
+  | "bahari";
 
 const REGION_TABS: { key: RegionTabKey; label: string }[] = [
   { key: "semua", label: "Semua (20)" },
@@ -38,6 +44,7 @@ const REGION_TABS: { key: RegionTabKey; label: string }[] = [
 
 const STYLE_FILTERS: { key: StyleFilterKey; label: string }[] = [
   { key: "semua", label: "Semua gaya" },
+  { key: "kekinian", label: "✨ Lagi Hits (Gen Z)" },
   { key: "santai", label: "Santai" },
   { key: "kuliner", label: "Kuliner" },
   { key: "keluarga", label: "Keluarga" },
@@ -79,6 +86,11 @@ function matchesStyle(
   style: StyleFilterKey
 ): boolean {
   if (style === "semua") return true;
+  if (style === "kekinian") {
+    return dest.spots.some(
+      (s) => s.is_genz_pick || s.vibe_tags.includes("kekinian")
+    );
+  }
   if (style === "bahari") return BAHARI_SLUGS.has(dest.slug);
   if (style === "kuliner") {
     return dest.spots.filter((s) => s.category === "kuliner").length >= 3;
@@ -113,6 +125,7 @@ function buildDestinationHref(
   params.set("pax", "2");
   params.set("stay", "budget");
   if (
+    styleFilter === "kekinian" ||
     styleFilter === "santai" ||
     styleFilter === "kuliner" ||
     styleFilter === "keluarga"
@@ -131,10 +144,18 @@ function buildDestinationHref(
 
 function computeStartingEstimatePerPax(
   dest: CuratedDestination,
-  origin: TripOrigin | null
+  origin: TripOrigin | null,
+  styleFilter: StyleFilterKey
 ): { perPaxIdr: number; includesOriginTransport: boolean } {
   const days = dest.recommended_days[0] ?? 3;
-  const sampleSpots = dest.spots.slice(0, Math.min(days * 2, dest.spots.length));
+  const spotPool =
+    styleFilter === "kekinian"
+      ? [
+          ...dest.spots.filter((s) => s.is_genz_pick),
+          ...dest.spots.filter((s) => !s.is_genz_pick),
+        ]
+      : dest.spots;
+  const sampleSpots = spotPool.slice(0, Math.min(days * 3, spotPool.length));
 
   if (origin && origin.code !== dest.kab_code) {
     const budget = calculateDetailedTripBudget({
@@ -151,7 +172,6 @@ function computeStartingEstimatePerPax(
     };
   }
 
-  // Transparent local destination estimate (2 pax sharing 1 room, budget style, without intercity ticket)
   const fallbackOrigin = findOriginHubByCodeOrName(dest.kab_code) ?? {
     code: dest.kab_code,
     name: dest.name,
@@ -172,12 +192,10 @@ function computeStartingEstimatePerPax(
     stayStyle: "budget",
     activeSpots: sampleSpots,
   });
-  const localOnlyGroup =
-    localBudget.breakdown.accommodation.total_idr +
-    localBudget.breakdown.tickets.total_idr +
-    localBudget.breakdown.meals.total_idr +
-    localBudget.breakdown.local_transport.total_idr;
-  const withBuffer = Math.round(localOnlyGroup * 1.1);
+  const localOnlySub =
+    localBudget.subtotal_group_idr -
+    localBudget.breakdown.transport_pp.total_idr;
+  const withBuffer = Math.round(localOnlySub * 1.1);
   return {
     perPaxIdr: Math.round(withBuffer / 2),
     includesOriginTransport: false,
@@ -400,7 +418,10 @@ export function RouteTemplatesSection({
               );
               const tzShort = getShortTimezone(dest.timezone);
               const idealDays = dest.recommended_days[0] ?? 3;
-              const est = computeStartingEstimatePerPax(dest, origin);
+              const est = computeStartingEstimatePerPax(dest, origin, styleFilter);
+              const genzCount = dest.spots.filter(
+                (s) => s.is_genz_pick || s.vibe_tags.includes("kekinian")
+              ).length;
               const href = buildDestinationHref(dest, origin, styleFilter);
 
               return (
@@ -421,13 +442,18 @@ export function RouteTemplatesSection({
                       fallbackLabel={dest.province}
                       fallbackBadge={tzShort}
                     >
-                      <div className="absolute top-3 left-3 flex items-center gap-1.5 z-10">
+                      <div className="absolute top-3 left-3 flex flex-wrap items-center gap-1.5 z-10 max-w-[72%]">
                         <span className="rounded-md bg-[#181818]/75 backdrop-blur-sm px-2 py-0.5 text-[11px] font-semibold text-white tabular-nums">
                           {tzShort}
                         </span>
                         <span className="rounded-md bg-white/90 backdrop-blur-sm px-2 py-0.5 text-[11px] font-semibold text-[#181818] tabular-nums">
-                          {dest.spots.length} spot siap pilih
+                          {dest.spots.length} spot
                         </span>
+                        {genzCount > 0 && (
+                          <span className="rounded-md bg-[#181818]/85 backdrop-blur-sm px-2 py-0.5 text-[10px] font-semibold text-white tabular-nums">
+                            ✨ {genzCount} Gen Z
+                          </span>
+                        )}
                       </div>
 
                       <span className="absolute top-3 right-3 z-10 rounded-md bg-[#14453D]/90 backdrop-blur-sm px-2.5 py-0.5 text-[11px] font-semibold text-white tabular-nums">

@@ -44,6 +44,7 @@ const STAY_OPTIONS: { value: StayStyle; label: string; hint: string }[] = [
 
 const VIBE_OPTIONS: { value: TripVibe; label: string }[] = [
   { value: "rekomendasi", label: "Rekomendasi" },
+  { value: "kekinian", label: "Kekinian / Gen Z" },
   { value: "santai", label: "Santai" },
   { value: "kuliner", label: "Kuliner" },
   { value: "keluarga", label: "Keluarga" },

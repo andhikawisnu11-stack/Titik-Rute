@@ -100,6 +100,18 @@ export const demoDraftImportSchema = z.object({
       lat: z.number().optional(),
       lng: z.number().optional(),
       estimateIdr: z.number().int().min(0).optional(),
+      costBreakdown: z
+        .object({
+          ticketIdr: z.number().int().min(0),
+          avgSpendIdr: z.number().int().min(0),
+          parkingIdr: z.number().int().min(0),
+          activityAddonIdr: z.number().int().min(0),
+          priceNote: z.string().max(240).optional(),
+          spotCategory: z
+            .enum(["wisata", "kuliner", "alam", "budaya", "foto", "oleh_oleh"])
+            .optional(),
+        })
+        .optional(),
       notes: z.string().max(500).optional(),
       transport: z
         .object({

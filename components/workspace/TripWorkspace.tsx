@@ -66,6 +66,8 @@ interface TripWorkspaceProps {
 
 const VALID_VIBES: TripVibe[] = [
   "rekomendasi",
+  "kekinian",
+  "genz",
   "santai",
   "padat",
   "kuliner",

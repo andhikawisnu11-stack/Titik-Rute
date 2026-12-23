@@ -54,14 +54,51 @@ const SPOT_CAT_LABELS: Record<CuratedSpot["category"], string> = {
 // Lightweight client-side response cache so revisiting a tab/cluster is instant
 const spotsPageCache = new Map<string, SpotsApiResponse>();
 
+function formatSpotCostLabel(spot: {
+  ticket_idr: number;
+  avg_spend_idr?: number;
+  activity_addon_idr?: number;
+  parking_idr?: number;
+  price_note?: string;
+}): string {
+  const ticket = spot.ticket_idr ?? 0;
+  const spend = spot.avg_spend_idr ?? 0;
+  const addon = spot.activity_addon_idr ?? 0;
+  const parking = spot.parking_idr ?? 0;
+
+  if (ticket === 0 && spend === 0 && addon === 0) {
+    return parking > 0
+      ? `Masuk Gratis · Parkir ${formatRupiah(parking)}`
+      : "Masuk Gratis";
+  }
+
+  const parts: string[] = [];
+  if (ticket === 0) {
+    parts.push("Masuk Gratis");
+  } else {
+    parts.push(`Tiket ${formatRupiah(ticket)}`);
+  }
+  if (addon > 0) {
+    parts.push(`Aktivitas ${formatRupiah(addon)}`);
+  }
+  if (spend > 0) {
+    parts.push(`Est. jajan ${formatRupiah(spend)}`);
+  }
+  if (parking > 0) {
+    parts.push(`Parkir ${formatRupiah(parking)}`);
+  }
+  return parts.join(" · ");
+}
+
 function buildCacheKey(params: {
   slug: string;
   category: SpotCategoryFilter;
+  genzOnly: boolean;
   cluster: string;
   q: string;
   page: number;
 }): string {
-  return `${params.slug}|${params.category}|${params.cluster}|${params.q.toLowerCase()}|${params.page}`;
+  return `${params.slug}|${params.category}|${params.genzOnly ? "gz" : "all"}|${params.cluster}|${params.q.toLowerCase()}|${params.page}`;
 }
 
 function formatDurationCompact(minutes: number): string {
@@ -136,6 +173,7 @@ export function SpotDiscoveryPanel({
   onCloseSheet,
 }: SpotDiscoveryPanelProps) {
   const [catFilter, setCatFilter] = useState<SpotCategoryFilter>("all");
+  const [genzOnly, setGenzOnly] = useState<boolean>(false);
   const [clusterFilter, setClusterFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -148,6 +186,7 @@ export function SpotDiscoveryPanel({
     queryKey: string;
     items: CatalogSpotDTO[];
     total: number;
+    genzCount: number;
     hasMore: boolean;
     page: number;
     countsByCategory: SpotCategoryCounts;
@@ -184,6 +223,7 @@ export function SpotDiscoveryPanel({
     ? buildCacheKey({
         slug,
         category: catFilter,
+        genzOnly,
         cluster: activeCluster,
         q: debouncedSearch,
         page: 1,
@@ -194,7 +234,7 @@ export function SpotDiscoveryPanel({
     ? spotsPageCache.get(currentQueryKey) ?? null
     : null;
 
-  // Fetch page 1 from /api/spots whenever destination/category/cluster/search changes
+  // Fetch page 1 from /api/spots whenever destination/category/genz/cluster/search changes
   useEffect(() => {
     if (!slug || !currentQueryKey) return;
     if (spotsPageCache.has(currentQueryKey)) return;
@@ -207,6 +247,7 @@ export function SpotDiscoveryPanel({
       page: "1",
       limit: String(PAGE_LIMIT),
     });
+    if (genzOnly) params.set("vibe", "kekinian");
     if (activeCluster !== "all") params.set("cluster", activeCluster);
     if (debouncedSearch) params.set("q", debouncedSearch);
 
@@ -223,6 +264,7 @@ export function SpotDiscoveryPanel({
           queryKey: currentQueryKey,
           items: data.items,
           total: data.total,
+          genzCount: data.genzCount ?? 0,
           hasMore: data.hasMore,
           page: data.page,
           countsByCategory: data.countsByCategory,
@@ -236,7 +278,7 @@ export function SpotDiscoveryPanel({
       });
 
     return () => controller.abort();
-  }, [slug, catFilter, activeCluster, debouncedSearch, currentQueryKey]);
+  }, [slug, catFilter, genzOnly, activeCluster, debouncedSearch, currentQueryKey]);
 
   const activeResponse = useMemo(() => {
     if (!slug) return null;
@@ -249,6 +291,7 @@ export function SpotDiscoveryPanel({
         queryKey: currentQueryKey,
         items: cachedFirstPage.items,
         total: cachedFirstPage.total,
+        genzCount: cachedFirstPage.genzCount ?? 0,
         hasMore: cachedFirstPage.hasMore,
         page: cachedFirstPage.page,
         countsByCategory: cachedFirstPage.countsByCategory,
@@ -277,6 +320,20 @@ export function SpotDiscoveryPanel({
     return map;
   }, [items]);
 
+  const localGenzCount = useMemo(() => {
+    if (!destination) return 0;
+    return destination.spots.filter(
+      (s) =>
+        s.is_genz_pick ||
+        s.vibe_tags.includes("kekinian") ||
+        s.vibe_tags.includes("ngopi_skena") ||
+        s.vibe_tags.includes("aesthetic") ||
+        s.vibe_tags.includes("viral")
+    ).length;
+  }, [destination]);
+
+  const genzBadgeCount = activeResponse?.genzCount || apiState?.genzCount || localGenzCount;
+
   // Local fallback items while offline or if user clears destination cache
   const localFallbackItems = useMemo<CatalogSpotDTO[]>(() => {
     if (!destination) return [];
@@ -286,8 +343,19 @@ export function SpotDiscoveryPanel({
         ...s,
         destinationSlug: destination.slug,
         isFeatured: true,
+        is_genz_pick: Boolean(s.is_genz_pick),
       }))
       .filter((s) => {
+        if (
+          genzOnly &&
+          !s.is_genz_pick &&
+          !s.vibe_tags.includes("kekinian") &&
+          !s.vibe_tags.includes("ngopi_skena") &&
+          !s.vibe_tags.includes("aesthetic") &&
+          !s.vibe_tags.includes("viral")
+        ) {
+          return false;
+        }
         if (catFilter !== "all" && s.category !== catFilter) return false;
         if (activeCluster !== "all" && s.area_cluster !== activeCluster) {
           return false;
@@ -295,12 +363,12 @@ export function SpotDiscoveryPanel({
         if (q) {
           const isFree = q === "gratis" || q === "free";
           if (isFree && s.ticket_idr === 0) return true;
-          const hay = `${s.name} ${s.area_cluster} ${s.short_desc}`.toLowerCase();
+          const hay = `${s.name} ${s.area_cluster} ${s.short_desc} ${s.price_note}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
       });
-  }, [destination, catFilter, activeCluster, debouncedSearch]);
+  }, [destination, genzOnly, catFilter, activeCluster, debouncedSearch]);
 
   const visibleSpots = useMemo(() => {
     const sourceItems = activeResponse ? activeResponse.items : localFallbackItems;
@@ -324,6 +392,7 @@ export function SpotDiscoveryPanel({
       page: String(nextPage),
       limit: String(PAGE_LIMIT),
     });
+    if (genzOnly) params.set("vibe", "kekinian");
     if (activeCluster !== "all") params.set("cluster", activeCluster);
     if (debouncedSearch) params.set("q", debouncedSearch);
 
@@ -345,6 +414,7 @@ export function SpotDiscoveryPanel({
           queryKey,
           items: merged,
           total: data.total,
+          genzCount: data.genzCount ?? base.genzCount,
           hasMore: data.hasMore,
           page: data.page,
           countsByCategory: data.countsByCategory,
@@ -437,8 +507,22 @@ export function SpotDiscoveryPanel({
           </label>
         </div>
 
-        {/* Category Filter Pills with Real Counts */}
+        {/* Prominent Gen Z Toggle + Category Filter Pills with Real Counts */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+          <button
+            type="button"
+            aria-pressed={genzOnly}
+            onClick={() => setGenzOnly((prev) => !prev)}
+            className={`inline-flex min-h-[30px] shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-bold transition-colors whitespace-nowrap tabular-nums ${
+              genzOnly
+                ? "border-[#C45C3E] bg-[#C45C3E] text-white"
+                : "border-[#C45C3E]/40 bg-[#C45C3E]/10 text-[#C45C3E] hover:bg-[#C45C3E]/20"
+            }`}
+          >
+            <span>✨ Lagi Hits / Gen Z</span>
+            <span>({genzBadgeCount})</span>
+          </button>
+
           {CATEGORY_FILTERS.map((cat) => {
             const active = catFilter === cat.key;
             const count = countsByCategory[cat.key];
@@ -518,11 +602,12 @@ export function SpotDiscoveryPanel({
             <p className="text-[13px] text-[#6B6B6B]">
               Tidak ada tempat yang cocok dengan pencarian ini.
             </p>
-            {(search || catFilter !== "all" || activeCluster !== "all") && (
+            {(search || catFilter !== "all" || activeCluster !== "all" || genzOnly) && (
               <button
                 type="button"
                 onClick={() => {
                   setSearch("");
+                  setGenzOnly(false);
                   setCatFilter("all");
                   setClusterFilter("all");
                 }}
@@ -551,7 +636,12 @@ export function SpotDiscoveryPanel({
                         <span className="rounded-md bg-[#14453D]/10 px-2 py-0.5 text-[10px] font-semibold text-[#14453D]">
                           {SPOT_CAT_LABELS[spot.category]}
                         </span>
-                        {spot.isFeatured && (
+                        {spot.is_genz_pick && (
+                          <span className="rounded-md bg-[#181818] px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                            Gen Z Pick
+                          </span>
+                        )}
+                        {spot.isFeatured && !spot.is_genz_pick && (
                           <span className="rounded-md bg-[#B14D31]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#B14D31]">
                             Pilihan Utama
                           </span>
@@ -585,20 +675,15 @@ export function SpotDiscoveryPanel({
                   )}
 
                   <div className="pt-2 border-t border-[#E6E2DA] flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-semibold text-[#181818] tabular-nums">
-                      <span className="text-[#14453D]">
-                        {spot.ticket_idr === 0
-                          ? "Gratis"
-                          : formatRupiah(spot.ticket_idr)}
-                      </span>
-                      <span className="text-[#6B6B6B]">·</span>
-                      <span className="text-[#6B6B6B]">
-                        {formatDurationCompact(spot.duration_min)}
-                      </span>
-                      <span className="text-[#6B6B6B]">·</span>
-                      <span className="text-[#6B6B6B]">
-                        {BEST_TIME_LABELS[spot.best_time]}
-                      </span>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <p className="text-[11px] font-semibold text-[#14453D] tabular-nums leading-snug">
+                        {formatSpotCostLabel(spot)}
+                      </p>
+                      <div className="flex items-center gap-1.5 text-[11px] text-[#6B6B6B] tabular-nums">
+                        <span>{formatDurationCompact(spot.duration_min)}</span>
+                        <span>·</span>
+                        <span>{BEST_TIME_LABELS[spot.best_time]}</span>
+                      </div>
                     </div>
 
                     <button

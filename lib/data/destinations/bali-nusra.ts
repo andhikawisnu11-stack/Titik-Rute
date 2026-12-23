@@ -1,6 +1,6 @@
-import type { CuratedDestination } from "./types";
+import type { RawCuratedDestination } from "./types";
 
-export const BALI_NUSRA_DESTINATIONS: CuratedDestination[] = [
+export const BALI_NUSRA_DESTINATIONS: RawCuratedDestination[] = [
   {
     slug: "bali-nusa-penida",
     name: "Bali (Selatan, Ubud & Nusa Penida)",

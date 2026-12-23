@@ -1,6 +1,6 @@
-import type { CuratedDestination } from "./types";
+import type { RawCuratedDestination } from "./types";
 
-export const JAWA_TENGAH_DIY_DESTINATIONS: CuratedDestination[] = [
+export const JAWA_TENGAH_DIY_DESTINATIONS: RawCuratedDestination[] = [
   {
     slug: "yogyakarta",
     name: "Yogyakarta",

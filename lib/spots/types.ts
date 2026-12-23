@@ -14,6 +14,7 @@ export type SpotCategoryFilter = "all" | SpotCategory;
 export interface CatalogSpotDTO extends CuratedSpot {
   destinationSlug: string;
   isFeatured: boolean;
+  is_genz_pick: boolean;
 }
 
 export interface SpotCategoryCounts {
@@ -29,6 +30,7 @@ export interface SpotCategoryCounts {
 export interface SpotsApiResponse {
   items: CatalogSpotDTO[];
   total: number;
+  genzCount: number;
   hasMore: boolean;
   countsByCategory: SpotCategoryCounts;
   clusters: string[];

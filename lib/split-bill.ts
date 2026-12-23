@@ -1,3 +1,4 @@
+import type { DetailedTripBudget } from "./trip-budget-engine";
 import type {
   ExpenseSplit,
   TripDraft,
@@ -151,20 +152,48 @@ export function formatWhatsAppSummary(
   trip: TripDraft,
   balances: MemberBalance[],
   transfers: SettlementTransfer[],
-  shareUrl?: string
+  shareUrl?: string,
+  detailedBudget?: DetailedTripBudget
 ): string {
   const totalIdr = computeTotalExpensesIdr(trip.expenses);
   const memberCount = Math.max(1, trip.members.length);
   const perPersonAvg = Math.round(totalIdr / memberCount);
 
   const lines: string[] = [
-    `*Ringkasan Patungan TitikRute*`,
-    `Trip: ${trip.title} (${trip.daysCount}H${Math.max(1, trip.daysCount - 1)}M)`,
-    ...(trip.origin ? [`Rute berangkat: ${trip.origin.name} → ${trip.destination}`] : []),
-    `Total tercatat: ${formatRupiah(totalIdr)} (${trip.members.length} orang, rata-rata ${formatRupiah(perPersonAvg)}/org)`,
-    "",
-    "*Saldo per Anggota*",
+    `*Ringkasan Biaya & Patungan TitikRute*`,
+    `Trip: ${trip.title} (${trip.daysCount}H${Math.max(0, trip.daysCount - 1)}M · ${memberCount} org)`,
+    ...(trip.origin ? [`Rute: ${trip.origin.name} → ${trip.destination}`] : []),
   ];
+
+  if (detailedBudget) {
+    lines.push(
+      "",
+      `*Estimasi Biaya Lengkap (6 Pos · ${detailedBudget.stayStyleLabel})*`,
+      `• Total Rombongan: ${formatRupiah(detailedBudget.total_group_idr)}`,
+      `• Estimasi Per Orang: ${formatRupiah(detailedBudget.per_pax_idr)}/org`,
+      `  1. ${detailedBudget.breakdown.transport_pp.label}: ${formatRupiah(detailedBudget.breakdown.transport_pp.total_idr)} (${formatRupiah(detailedBudget.breakdown.transport_pp.per_pax_idr)}/org)`,
+      `  2. ${detailedBudget.breakdown.accommodation.label}: ${formatRupiah(detailedBudget.breakdown.accommodation.total_idr)} (${formatRupiah(detailedBudget.breakdown.accommodation.per_pax_idr)}/org)`,
+      `  3. ${detailedBudget.breakdown.tickets.label}: ${formatRupiah(detailedBudget.breakdown.tickets.total_idr)} (${formatRupiah(detailedBudget.breakdown.tickets.per_pax_idr)}/org)`,
+      `  4. ${detailedBudget.breakdown.meals.label}: ${formatRupiah(detailedBudget.breakdown.meals.total_idr)} (${formatRupiah(detailedBudget.breakdown.meals.per_pax_idr)}/org)`,
+      `  5. ${detailedBudget.breakdown.local_transport.label}: ${formatRupiah(detailedBudget.breakdown.local_transport.total_idr)} (${formatRupiah(detailedBudget.breakdown.local_transport.per_pax_idr)}/org)`,
+      `  6. ${detailedBudget.breakdown.buffer.label}: ${formatRupiah(detailedBudget.breakdown.buffer.total_idr)} (${formatRupiah(detailedBudget.breakdown.buffer.per_pax_idr)}/org)`
+    );
+
+    if (detailedBudget.dailyBreakdown.length > 0) {
+      lines.push("", "*Estimasi Biaya Per Hari*");
+      for (const dayRow of detailedBudget.dailyBreakdown) {
+        lines.push(
+          `• ${dayRow.label}: ${formatRupiah(dayRow.total_group_idr)} (${formatRupiah(dayRow.per_pax_idr)}/org)`
+        );
+      }
+    }
+  }
+
+  lines.push(
+    "",
+    `*Patungan Tercatat*: ${formatRupiah(totalIdr)} (rata-rata ${formatRupiah(perPersonAvg)}/org)`,
+    "*Saldo per Anggota*"
+  );
 
   for (const b of balances) {
     const status =
@@ -208,6 +237,6 @@ export function formatWhatsAppSummary(
   }
 
   lines.push("");
-  lines.push("Nominal bertanda estimasi adalah referensi awal.");
+  lines.push("Nominal estimasi bersifat referensi & dapat disesuaikan saat di lokasi.");
   return lines.join("\n");
 }

@@ -1,14 +1,22 @@
 import { BALI_NUSRA_DESTINATIONS } from "./bali-nusra";
+import { enrichSpotCosts } from "./enrich-costs";
+import { getGenZSpotsByDestination } from "./genz-spots";
 import { JAWA_BARAT_JAKARTA_DESTINATIONS } from "./jawa-barat-jakarta";
 import { JAWA_TENGAH_DIY_DESTINATIONS } from "./jawa-tengah-diy";
 import { JAWA_TIMUR_DESTINATIONS } from "./jawa-timur";
 import { SULAWESI_KALIMANTAN_TIMUR_DESTINATIONS } from "./sulawesi-kalimantan-timur";
 import { SUMATERA_DESTINATIONS } from "./sumatera";
-import type { CuratedDestination, CuratedSpot } from "./types";
+import type {
+  CuratedDestination,
+  CuratedSpot,
+  RawCuratedDestination,
+} from "./types";
 
 export * from "./types";
+export * from "./enrich-costs";
+export * from "./genz-spots";
 
-export const CURATED_DESTINATIONS: CuratedDestination[] = [
+const RAW_DESTINATIONS: RawCuratedDestination[] = [
   ...JAWA_BARAT_JAKARTA_DESTINATIONS,
   ...JAWA_TENGAH_DIY_DESTINATIONS,
   ...JAWA_TIMUR_DESTINATIONS,
@@ -16,6 +24,29 @@ export const CURATED_DESTINATIONS: CuratedDestination[] = [
   ...SUMATERA_DESTINATIONS,
   ...SULAWESI_KALIMANTAN_TIMUR_DESTINATIONS,
 ];
+
+function buildEnrichedDestination(
+  raw: RawCuratedDestination
+): CuratedDestination {
+  const enrichedLegacy = raw.spots.map((spot) =>
+    enrichSpotCosts(spot, raw.slug)
+  );
+  const existingIds = new Set(enrichedLegacy.map((s) => s.id));
+  const genzSpots: CuratedSpot[] = getGenZSpotsByDestination(raw.slug)
+    .filter((spot) => !existingIds.has(spot.id))
+    .map(({ destination_slug: _slug, ...spot }) =>
+      enrichSpotCosts(spot, raw.slug)
+    );
+
+  return {
+    ...raw,
+    spots: [...enrichedLegacy, ...genzSpots],
+  };
+}
+
+export const CURATED_DESTINATIONS: CuratedDestination[] = RAW_DESTINATIONS.map(
+  buildEnrichedDestination
+);
 
 const BY_SLUG = new Map<string, CuratedDestination>(
   CURATED_DESTINATIONS.map((dest) => [dest.slug.toLowerCase(), dest])

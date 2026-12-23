@@ -1,6 +1,6 @@
-import type { CuratedDestination } from "./types";
+import type { RawCuratedDestination } from "./types";
 
-export const SUMATERA_DESTINATIONS: CuratedDestination[] = [
+export const SUMATERA_DESTINATIONS: RawCuratedDestination[] = [
   {
     slug: "medan-danau-toba",
     name: "Medan & Danau Toba",

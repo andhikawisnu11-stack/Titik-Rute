@@ -239,14 +239,42 @@ function ItemCardVisual({
           )}
 
           <div className="mt-3 pt-2.5 border-t border-[#E6E2DA] flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              {typeof item.estimateIdr === "number" && item.estimateIdr > 0 ? (
-                <span className="text-[13px] font-semibold text-[#181818] tabular-nums">
-                  Estimasi {formatRupiah(item.estimateIdr)}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {item.costBreakdown ? (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
+                  <span className="rounded-md bg-[#14453D]/10 px-2 py-0.5 font-bold text-[#14453D]">
+                    {typeof item.estimateIdr === "number" && item.estimateIdr > 0
+                      ? `Est. ${formatRupiah(item.estimateIdr)}/org`
+                      : "Masuk Gratis"}
+                  </span>
+                  {item.costBreakdown.ticketIdr > 0 && (
+                    <span className="rounded-md bg-[#F8F7F4] border border-[#E6E2DA] px-1.5 py-0.5 text-[#6B6B6B]">
+                      Tiket {formatRupiah(item.costBreakdown.ticketIdr)}
+                    </span>
+                  )}
+                  {item.costBreakdown.activityAddonIdr > 0 && (
+                    <span className="rounded-md bg-[#C45C3E]/10 px-1.5 py-0.5 font-medium text-[#C45C3E]">
+                      Aktivitas {formatRupiah(item.costBreakdown.activityAddonIdr)}
+                    </span>
+                  )}
+                  {item.costBreakdown.avgSpendIdr > 0 && (
+                    <span className="rounded-md bg-[#F8F7F4] border border-[#E6E2DA] px-1.5 py-0.5 text-[#6B6B6B]">
+                      Jajan/Ngopi {formatRupiah(item.costBreakdown.avgSpendIdr)}
+                    </span>
+                  )}
+                  {item.costBreakdown.parkingIdr > 0 && (
+                    <span className="rounded-md bg-[#F8F7F4] border border-[#E6E2DA] px-1.5 py-0.5 text-[#6B6B6B]">
+                      Parkir {formatRupiah(item.costBreakdown.parkingIdr)}
+                    </span>
+                  )}
+                </div>
+              ) : typeof item.estimateIdr === "number" && item.estimateIdr > 0 ? (
+                <span className="rounded-md bg-[#14453D]/10 px-2 py-0.5 text-[12px] font-semibold text-[#14453D] tabular-nums">
+                  Estimasi {formatRupiah(item.estimateIdr)}/org
                 </span>
               ) : (
                 <span className="text-[12px] text-[#6B6B6B]">
-                  Tanpa estimasi biaya
+                  Tanpa biaya tambahan
                 </span>
               )}
             </div>
@@ -334,7 +362,9 @@ function ItemCardVisual({
                       </p>
                     </div>
                     <span className="shrink-0 text-[12px] font-bold text-[#14453D] tabular-nums">
-                      {alt.ticket_idr === 0 ? "Gratis" : formatRupiah(alt.ticket_idr)}
+                      {alt.ticket_idr + alt.activity_addon_idr + alt.avg_spend_idr === 0
+                        ? "Gratis"
+                        : `Est. ${formatRupiah(alt.ticket_idr + alt.activity_addon_idr + alt.avg_spend_idr)}`}
                     </span>
                   </button>
                 ))}

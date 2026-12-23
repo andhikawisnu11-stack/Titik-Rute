@@ -1,6 +1,6 @@
-import type { CuratedDestination } from "./types";
+import type { RawCuratedDestination } from "./types";
 
-export const JAWA_BARAT_JAKARTA_DESTINATIONS: CuratedDestination[] = [
+export const JAWA_BARAT_JAKARTA_DESTINATIONS: RawCuratedDestination[] = [
   {
     slug: "bandung",
     name: "Bandung",

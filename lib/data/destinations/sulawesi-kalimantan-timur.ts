@@ -1,6 +1,6 @@
-import type { CuratedDestination } from "./types";
+import type { RawCuratedDestination } from "./types";
 
-export const SULAWESI_KALIMANTAN_TIMUR_DESTINATIONS: CuratedDestination[] = [
+export const SULAWESI_KALIMANTAN_TIMUR_DESTINATIONS: RawCuratedDestination[] = [
   {
     slug: "makassar-toraja",
     name: "Makassar & Toraja",

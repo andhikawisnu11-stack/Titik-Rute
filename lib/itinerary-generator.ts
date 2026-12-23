@@ -31,11 +31,17 @@ import type {
 
 export type TripVibe =
   | "rekomendasi"
+  | "kekinian"
+  | "genz"
   | "santai"
   | "padat"
   | "kuliner"
   | "keluarga"
   | "hemat";
+
+export function isGenZVibe(vibe: TripVibe): boolean {
+  return vibe === "kekinian" || vibe === "genz";
+}
 
 export interface SmartTripInput {
   origin: TripOrigin;
@@ -114,6 +120,19 @@ function scoreSpotForVibe(spot: CuratedSpot, vibe: TripVibe): number {
     case "rekomendasi":
       if (tags.has("wajib")) score += 25;
       if (spot.category === "alam" || spot.category === "budaya") score += 8;
+      if (spot.is_genz_pick) score += 6;
+      break;
+    case "kekinian":
+    case "genz":
+      if (spot.is_genz_pick) score += 65;
+      if (tags.has("kekinian")) score += 45;
+      if (tags.has("ngopi_skena")) score += 30;
+      if (tags.has("aesthetic")) score += 28;
+      if (tags.has("viral")) score += 25;
+      if (tags.has("healing")) score += 20;
+      if (tags.has("night_chill")) score += 20;
+      if (tags.has("hidden_gem")) score += 12;
+      if (tags.has("padat") && !spot.is_genz_pick) score -= 10;
       break;
     case "santai":
       if (tags.has("santai")) score += 35;
@@ -129,6 +148,7 @@ function scoreSpotForVibe(spot: CuratedSpot, vibe: TripVibe): number {
     case "kuliner":
       if (spot.category === "kuliner") score += 50;
       if (tags.has("kuliner")) score += 30;
+      if (tags.has("viral")) score += 15;
       break;
     case "keluarga":
       if (tags.has("keluarga")) score += 42;
@@ -206,17 +226,23 @@ function buildGeographicClusters(
   return groups;
 }
 
-function pickArrivalCluster(clusters: ClusterGroup[]): ClusterGroup {
+function pickArrivalCluster(
+  clusters: ClusterGroup[],
+  vibe: TripVibe
+): ClusterGroup {
+  const genZBonusWeight = isGenZVibe(vibe) ? 0.08 : 0;
   const sorted = [...clusters].sort((a, b) => {
     // Prefer cluster near destination hub that also has oleh-oleh / night dinner options
     const aPriority =
       a.distanceFromCenterKm -
       (a.hasOlehOleh ? 14 : 0) -
-      (a.hasNightKuliner ? 8 : 0);
+      (a.hasNightKuliner ? 8 : 0) -
+      a.totalScore * genZBonusWeight;
     const bPriority =
       b.distanceFromCenterKm -
       (b.hasOlehOleh ? 14 : 0) -
-      (b.hasNightKuliner ? 8 : 0);
+      (b.hasNightKuliner ? 8 : 0) -
+      b.totalScore * genZBonusWeight;
     return aPriority - bPriority;
   });
   return sorted[0];
@@ -375,6 +401,11 @@ function makeSpotTripItem(params: {
   );
   const endUtcIso = addMinutesToUtcIso(startUtcIso, params.durationMin);
 
+  const totalPerPaxEstimate =
+    params.spot.ticket_idr +
+    params.spot.activity_addon_idr +
+    params.spot.avg_spend_idr;
+
   return {
     id: params.id,
     dayNumber: params.dayNumber,
@@ -387,7 +418,15 @@ function makeSpotTripItem(params: {
     locationLabel: `${params.spot.area_cluster}`,
     lat: params.spot.lat,
     lng: params.spot.lng,
-    estimateIdr: params.spot.ticket_idr,
+    estimateIdr: totalPerPaxEstimate,
+    costBreakdown: {
+      ticketIdr: params.spot.ticket_idr,
+      avgSpendIdr: params.spot.avg_spend_idr,
+      parkingIdr: params.spot.parking_idr,
+      activityAddonIdr: params.spot.activity_addon_idr,
+      priceNote: params.spot.price_note,
+      spotCategory: params.spot.category,
+    },
     notes: `${params.spot.short_desc} Tip: ${params.spot.insider_tip}`,
   };
 }
@@ -894,7 +933,7 @@ export function generateSmartTrip(input: SmartTripInput): SmartTripResult {
   // Curated geographic-clustering itinerary builder
   const tz = curated.timezone;
   const clusters = buildGeographicClusters(curated, input.tripVibe);
-  const arrivalCluster = pickArrivalCluster(clusters);
+  const arrivalCluster = pickArrivalCluster(clusters, input.tripVibe);
   const orderedMiddleClusters = orderExplorationClusters(
     clusters,
     arrivalCluster
@@ -1276,42 +1315,78 @@ export function generateSmartTrip(input: SmartTripInput): SmartTripResult {
           ? 6
           : 5;
 
+      const genZMode = isGenZVibe(input.tripVibe);
+
       // Slot 1: Morning (08:00 - 11:30)
-      let cursorMin = timeHmToMinutes("08:00");
-      const morningSpot =
-        pickBestSpot(
-          clusterPool,
-          usedSpotIds,
-          input.tripVibe,
-          (s) =>
-            isAvailableForRegular(s) &&
-            s.category !== "kuliner" &&
-            s.category !== "oleh_oleh" &&
-            s.best_time === "pagi"
-        ) ??
-        pickBestSpot(
-          clusterPool,
-          usedSpotIds,
-          input.tripVibe,
-          (s) =>
-            isAvailableForRegular(s) &&
-            s.category !== "kuliner" &&
-            s.category !== "oleh_oleh"
-        ) ??
-        pickBestSpot(
-          curated.spots,
-          usedSpotIds,
-          input.tripVibe,
-          (s) =>
-            isAvailableForRegular(s) &&
-            s.category !== "kuliner" &&
-            s.category !== "oleh_oleh" &&
-            s.best_time === "pagi"
-        );
+      // In Gen Z / Kekinian mode: start with morning ngopi/brunch at a skena cafe, then creative space / alam
+      let cursorMin = timeHmToMinutes("08:30");
+      const morningSpot = genZMode
+        ? pickBestSpot(
+            clusterPool,
+            usedSpotIds,
+            input.tripVibe,
+            (s) =>
+              isAvailableForRegular(s) &&
+              s.category === "kuliner" &&
+              s.best_time === "pagi" &&
+              (Boolean(s.is_genz_pick) ||
+                s.vibe_tags.includes("ngopi_skena") ||
+                s.vibe_tags.includes("kekinian"))
+          ) ??
+          pickBestSpot(
+            curated.spots,
+            usedSpotIds,
+            input.tripVibe,
+            (s) =>
+              isAvailableForRegular(s) &&
+              s.category === "kuliner" &&
+              s.best_time === "pagi" &&
+              (Boolean(s.is_genz_pick) || s.vibe_tags.includes("ngopi_skena"))
+          ) ??
+          pickBestSpot(
+            clusterPool,
+            usedSpotIds,
+            input.tripVibe,
+            (s) =>
+              isAvailableForRegular(s) &&
+              s.category !== "oleh_oleh" &&
+              s.best_time === "pagi"
+          )
+        : pickBestSpot(
+            clusterPool,
+            usedSpotIds,
+            input.tripVibe,
+            (s) =>
+              isAvailableForRegular(s) &&
+              s.category !== "kuliner" &&
+              s.category !== "oleh_oleh" &&
+              s.best_time === "pagi"
+          ) ??
+          pickBestSpot(
+            clusterPool,
+            usedSpotIds,
+            input.tripVibe,
+            (s) =>
+              isAvailableForRegular(s) &&
+              s.category !== "kuliner" &&
+              s.category !== "oleh_oleh"
+          ) ??
+          pickBestSpot(
+            curated.spots,
+            usedSpotIds,
+            input.tripVibe,
+            (s) =>
+              isAvailableForRegular(s) &&
+              s.category !== "kuliner" &&
+              s.category !== "oleh_oleh" &&
+              s.best_time === "pagi"
+          );
 
       if (morningSpot) {
         markUsed(morningSpot);
-        const dur = Math.min(morningSpot.duration_min, 180);
+        const dur = genZMode
+          ? Math.min(morningSpot.duration_min, 90)
+          : Math.min(morningSpot.duration_min, 180);
         items.push(
           makeSpotTripItem({
             id: `${curated.slug}-d${day}-morning-1`,
@@ -1324,28 +1399,51 @@ export function generateSmartTrip(input: SmartTripInput): SmartTripResult {
             spot: morningSpot,
           })
         );
-        cursorMin += dur + 20;
+        cursorMin += dur + 15;
       }
 
-      // Optional Slot 1b for "padat" or "kuliner" vibe if morning still has room
+      // Optional Slot 1b for "padat", "kuliner", or "kekinian/genz" (siang creative space / alam)
       if (
-        (input.tripVibe === "padat" || input.tripVibe === "kuliner") &&
-        cursorMin <= timeHmToMinutes("10:15")
+        (input.tripVibe === "padat" ||
+          input.tripVibe === "kuliner" ||
+          genZMode) &&
+        cursorMin <= timeHmToMinutes("10:30")
       ) {
-        const morningExtra = pickBestSpot(
-          clusterPool,
-          usedSpotIds,
-          input.tripVibe,
-          (s) =>
-            isAvailableForRegular(s) &&
-            s.category !== "oleh_oleh" &&
-            (input.tripVibe === "kuliner"
-              ? s.category === "kuliner" || s.best_time === "pagi"
-              : s.best_time === "pagi" || s.best_time === "siang")
-        );
+        const morningExtra = genZMode
+          ? pickBestSpot(
+              clusterPool,
+              usedSpotIds,
+              input.tripVibe,
+              (s) =>
+                isAvailableForRegular(s) &&
+                s.category !== "kuliner" &&
+                s.category !== "oleh_oleh" &&
+                (s.best_time === "pagi" || s.best_time === "siang")
+            ) ??
+            pickBestSpot(
+              curated.spots,
+              usedSpotIds,
+              input.tripVibe,
+              (s) =>
+                isAvailableForRegular(s) &&
+                s.category !== "kuliner" &&
+                s.category !== "oleh_oleh" &&
+                Boolean(s.is_genz_pick)
+            )
+          : pickBestSpot(
+              clusterPool,
+              usedSpotIds,
+              input.tripVibe,
+              (s) =>
+                isAvailableForRegular(s) &&
+                s.category !== "oleh_oleh" &&
+                (input.tripVibe === "kuliner"
+                  ? s.category === "kuliner" || s.best_time === "pagi"
+                  : s.best_time === "pagi" || s.best_time === "siang")
+            );
         if (morningExtra) {
           markUsed(morningExtra);
-          const dur = Math.min(morningExtra.duration_min, 90);
+          const dur = Math.min(morningExtra.duration_min, 105);
           items.push(
             makeSpotTripItem({
               id: `${curated.slug}-d${day}-morning-2`,
@@ -1566,7 +1664,9 @@ export function generateSmartTrip(input: SmartTripInput): SmartTripResult {
         dayNumber: day,
         dateYmd: ymd,
         areaCluster: dayCluster.name,
-        themeLabel: `Eksplorasi ${dayCluster.name}`,
+        themeLabel: genZMode
+          ? `Ngopi, Skena & Golden Hour ${dayCluster.name}`
+          : `Eksplorasi ${dayCluster.name}`,
         itemCount: sortOrder,
       });
     }

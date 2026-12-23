@@ -24,7 +24,13 @@ export type VibeTag =
   | "keluarga"
   | "hemat"
   | "petualangan"
-  | "hidden_gem";
+  | "hidden_gem"
+  | "kekinian"
+  | "ngopi_skena"
+  | "aesthetic"
+  | "viral"
+  | "healing"
+  | "night_chill";
 
 export type DestinationIslandGroup = TripOrigin["island_group"];
 
@@ -36,12 +42,28 @@ export interface CuratedSpot {
   lat: number;
   lng: number;
   ticket_idr: number;
+  avg_spend_idr: number;
+  parking_idr: number;
+  activity_addon_idr: number;
+  price_note: string;
   duration_min: number;
   best_time: BestTimeSlot;
   vibe_tags: VibeTag[];
   short_desc: string;
   insider_tip: string;
+  is_genz_pick?: boolean;
 }
+
+export type RawCuratedSpot = Omit<
+  CuratedSpot,
+  "avg_spend_idr" | "parking_idr" | "activity_addon_idr" | "price_note"
+> &
+  Partial<
+    Pick<
+      CuratedSpot,
+      "avg_spend_idr" | "parking_idr" | "activity_addon_idr" | "price_note"
+    >
+  >;
 
 export interface StayStyleRates {
   backpacker: number;
@@ -50,7 +72,7 @@ export interface StayStyleRates {
   resort: number;
 }
 
-export interface CuratedDestination {
+export interface CuratedDestination<TSpot = CuratedSpot> {
   slug: string;
   name: string;
   kab_code: string;
@@ -70,7 +92,9 @@ export interface CuratedDestination {
   hotel_per_night_idr: Record<StayStyle, number>;
   meal_per_day_idr: Record<StayStyle, number>;
   highlights: string[];
-  spots: CuratedSpot[];
+  spots: TSpot[];
   cost_tier?: CostTierKey;
   aliases?: string[];
 }
+
+export type RawCuratedDestination = CuratedDestination<RawCuratedSpot>;

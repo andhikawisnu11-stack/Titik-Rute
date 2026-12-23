@@ -70,6 +70,9 @@ export function buildTripItemFromSpot(params: {
   const startUtcIso = localWallTimeToUtcIso(dateYmd, startHm, timezone);
   const endUtcIso = addMinutesIso(startUtcIso, Math.min(spot.duration_min, 180));
 
+  const totalPerPaxEstimate =
+    spot.ticket_idr + spot.activity_addon_idr + spot.avg_spend_idr;
+
   return {
     id: `spot-${spot.id}-${Date.now()}`,
     dayNumber,
@@ -82,7 +85,15 @@ export function buildTripItemFromSpot(params: {
     locationLabel: spot.area_cluster,
     lat: spot.lat,
     lng: spot.lng,
-    estimateIdr: spot.ticket_idr,
+    estimateIdr: totalPerPaxEstimate,
+    costBreakdown: {
+      ticketIdr: spot.ticket_idr,
+      avgSpendIdr: spot.avg_spend_idr,
+      parkingIdr: spot.parking_idr,
+      activityAddonIdr: spot.activity_addon_idr,
+      priceNote: spot.price_note,
+      spotCategory: spot.category,
+    },
     notes: `${spot.short_desc} Tip: ${spot.insider_tip}`,
   };
 }
@@ -103,7 +114,16 @@ export function swapTripItemWithSpot(
     locationLabel: newSpot.area_cluster,
     lat: newSpot.lat,
     lng: newSpot.lng,
-    estimateIdr: newSpot.ticket_idr,
+    estimateIdr:
+      newSpot.ticket_idr + newSpot.activity_addon_idr + newSpot.avg_spend_idr,
+    costBreakdown: {
+      ticketIdr: newSpot.ticket_idr,
+      avgSpendIdr: newSpot.avg_spend_idr,
+      parkingIdr: newSpot.parking_idr,
+      activityAddonIdr: newSpot.activity_addon_idr,
+      priceNote: newSpot.price_note,
+      spotCategory: newSpot.category,
+    },
     notes: `${newSpot.short_desc} Tip: ${newSpot.insider_tip}`,
   };
 }
