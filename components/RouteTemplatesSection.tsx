@@ -13,6 +13,7 @@ import { calculateDetailedTripBudget } from "@/lib/trip-budget-engine";
 import type { TripOrigin } from "@/lib/types/trip";
 import { DestinationCoverImage } from "./DestinationCoverImage";
 import { ArrowRightGlyph, CompassRouteGlyph, SearchGlyph } from "./Icons";
+import { HorizontalPillScroller } from "./HorizontalPillScroller";
 import { OriginSelector } from "./OriginSelector";
 
 interface RouteTemplatesSectionProps {
@@ -295,33 +296,37 @@ export function RouteTemplatesSection({
         </div>
 
         {/* Region tabs + Style pills + Quick search */}
-        <div className="mt-7 space-y-3 rounded-2xl bg-[#F8F7F4] border border-[#E6E2DA] p-3.5 sm:p-4">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="mt-7 space-y-3 rounded-2xl bg-[#F8F7F4] border border-[#E6E2DA] p-3.5 sm:p-4 min-w-0 max-w-full">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-w-0">
             {/* Region tabs */}
-            <div
-              role="tablist"
-              aria-label="Filter wilayah Indonesia"
-              className="flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0 no-scrollbar"
-            >
-              {REGION_TABS.map((tab) => {
-                const active = regionTab === tab.key;
-                return (
-                  <button
-                    key={tab.key}
-                    role="tab"
-                    type="button"
-                    aria-selected={active}
-                    onClick={() => setRegionTab(tab.key)}
-                    className={`min-h-[38px] shrink-0 rounded-full px-4 text-[13px] font-semibold transition-colors whitespace-nowrap ${
-                      active
-                        ? "bg-[#181818] text-white"
-                        : "bg-[#FFFFFF] border border-[#E6E2DA] text-[#181818] hover:border-[#181818]/40"
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
+            <div className="min-w-0 flex-1">
+              <HorizontalPillScroller
+                role="tablist"
+                ariaLabel="Filter wilayah Indonesia"
+                fadeColor="#F8F7F4"
+                activeKey={regionTab}
+                trackClassName="gap-1.5"
+              >
+                {REGION_TABS.map((tab) => {
+                  const active = regionTab === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      role="tab"
+                      type="button"
+                      aria-selected={active}
+                      onClick={() => setRegionTab(tab.key)}
+                      className={`min-h-[38px] shrink-0 rounded-full px-4 text-[13px] font-semibold transition-colors whitespace-nowrap ${
+                        active
+                          ? "bg-[#181818] text-white"
+                          : "bg-[#FFFFFF] border border-[#E6E2DA] text-[#181818] hover:border-[#181818]/40"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </HorizontalPillScroller>
             </div>
 
             {/* Search input */}

@@ -919,7 +919,7 @@ export function ItineraryTab({
     : "";
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0 max-w-full">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <h2 className="text-[20px] font-bold text-[#181818] tracking-[-0.015em]">
@@ -971,7 +971,7 @@ export function ItineraryTab({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_0.95fr] gap-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_0.95fr] gap-6 items-start min-w-0 max-w-full">
         <DndContext
           sensors={sensors}
           collisionDetection={closestCorners}
@@ -1017,7 +1017,7 @@ export function ItineraryTab({
         </DndContext>
 
         {/* Desktop sticky Spot Discovery right panel */}
-        <div className="hidden lg:block min-w-0">
+        <div className="hidden lg:block min-w-0 max-w-full">
           <SpotDiscoveryPanel
             destination={curatedDestination}
             destinationName={trip.destination}

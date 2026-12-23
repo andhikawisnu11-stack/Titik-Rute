@@ -11,6 +11,7 @@ import {
   SwapGlyph,
 } from "../Icons";
 import { LocationPicker, type PickerHub } from "../OriginSelector";
+import { HorizontalPillScroller } from "../HorizontalPillScroller";
 
 const VIBE_PILLS: { value: TripVibe; label: string }[] = [
   { value: "rekomendasi", label: "Rekomendasi" },
@@ -190,34 +191,42 @@ export function SmartTripControlsBar({
       </div>
 
       {/* Row 3: Gaya Liburan pills + Members */}
-      <div className="pt-3 border-t border-[#E6E2DA] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <div className="pt-3 border-t border-[#E6E2DA] flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-w-0">
         {/* Vibe pills */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 lg:pb-0 no-scrollbar">
-          <span className="text-[12px] font-semibold text-[#6B6B6B] shrink-0 mr-1">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <span className="text-[12px] font-semibold text-[#6B6B6B] shrink-0">
             Gaya:
           </span>
-          {VIBE_PILLS.map((pill) => {
-            const active = tripVibe === pill.value;
-            return (
-              <button
-                key={pill.value}
-                type="button"
-                aria-pressed={active}
-                onClick={() => onChangeVibe(pill.value)}
-                className={`min-h-[34px] shrink-0 rounded-full border px-3 text-[12px] font-semibold transition-colors whitespace-nowrap ${
-                  active
-                    ? "border-[#14453D] bg-[#14453D] text-white"
-                    : "border-[#E6E2DA] bg-[#F8F7F4] text-[#181818] hover:border-[#14453D]/40"
-                }`}
-              >
-                {pill.label}
-              </button>
-            );
-          })}
+          <HorizontalPillScroller
+            role="group"
+            ariaLabel="Pilih gaya liburan"
+            fadeColor="#FFFFFF"
+            activeKey={tripVibe}
+            trackClassName="gap-1.5"
+          >
+            {VIBE_PILLS.map((pill) => {
+              const active = tripVibe === pill.value;
+              return (
+                <button
+                  key={pill.value}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onChangeVibe(pill.value)}
+                  className={`min-h-[34px] shrink-0 rounded-full border px-3 text-[12px] font-semibold transition-colors whitespace-nowrap ${
+                    active
+                      ? "border-[#14453D] bg-[#14453D] text-white"
+                      : "border-[#E6E2DA] bg-[#F8F7F4] text-[#181818] hover:border-[#14453D]/40"
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              );
+            })}
+          </HorizontalPillScroller>
         </div>
 
         {/* Members */}
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
           {trip.members.map((member) => (
             <span
               key={member.id}

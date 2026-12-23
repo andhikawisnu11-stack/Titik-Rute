@@ -6,6 +6,7 @@ import { getAllDestinations } from "@/lib/data/destinations";
 import type { BestTimeSlot, SpotCategory } from "@/lib/data/destinations/types";
 import { formatRupiah } from "@/lib/split-bill";
 import { ArrowRightGlyph, PinGlyph, SearchGlyph } from "./Icons";
+import { HorizontalPillScroller } from "./HorizontalPillScroller";
 
 const CATEGORIES: { key: SpotCategory; label: string; blurb: string }[] = [
   { key: "kuliner", label: "Kuliner", blurb: "Makanan legendaris, pasar malam & kopi lokal" },
@@ -128,11 +129,13 @@ export function SpotCategoryExplorer() {
         </div>
 
         {/* Category tabs with real counts + City filter + Search */}
-        <div className="mt-7 rounded-2xl bg-[#FFFFFF] border border-[#E6E2DA] p-3.5 sm:p-4 space-y-3">
-          <div
+        <div className="mt-7 rounded-2xl bg-[#FFFFFF] border border-[#E6E2DA] p-3.5 sm:p-4 space-y-3 min-w-0 max-w-full">
+          <HorizontalPillScroller
             role="tablist"
-            aria-label="Filter spot berdasarkan kategori"
-            className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar"
+            ariaLabel="Filter spot berdasarkan kategori"
+            fadeColor="#FFFFFF"
+            activeKey={`${genzOnly}-${activeCat}`}
+            trackClassName="gap-1.5"
           >
             <button
               type="button"
@@ -182,7 +185,7 @@ export function SpotCategoryExplorer() {
                 </button>
               );
             })}
-          </div>
+          </HorizontalPillScroller>
 
           <div className="grid grid-cols-1 sm:grid-cols-[1fr_260px] gap-2.5 pt-2 border-t border-[#E6E2DA]/80">
             <div className="relative">

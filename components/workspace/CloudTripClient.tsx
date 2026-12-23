@@ -753,7 +753,7 @@ export function CloudTripClient({
           })}
         </div>
 
-        <div role="tabpanel">
+        <div role="tabpanel" className="min-w-0 max-w-full">
           {activeTab === "itinerary" && (
             <ItineraryTab
               trip={trip}

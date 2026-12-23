@@ -22,6 +22,7 @@ import {
   PlusGlyph,
   SearchGlyph,
 } from "../Icons";
+import { HorizontalPillScroller } from "../HorizontalPillScroller";
 
 const PAGE_LIMIT = 20;
 
@@ -449,11 +450,11 @@ export function SpotDiscoveryPanel({
   }
 
   const content = (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-full min-w-0 max-w-full">
       {/* Panel Header */}
-      <div className="shrink-0 p-4 sm:p-5 border-b border-[#E6E2DA] space-y-3 bg-[#FFFFFF]">
-        <div className="flex items-start justify-between gap-3">
-          <div>
+      <div className="shrink-0 min-w-0 max-w-full p-4 sm:p-5 border-b border-[#E6E2DA] space-y-3 bg-[#FFFFFF] rounded-t-2xl">
+        <div className="flex items-start justify-between gap-3 min-w-0">
+          <div className="min-w-0">
             <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#14453D] tabular-nums">
               {countsByCategory.all.toLocaleString("id-ID")} Pilihan Tempat ·{" "}
               {availableClusters.length} Kawasan
@@ -475,8 +476,8 @@ export function SpotDiscoveryPanel({
         </div>
 
         {/* Target Day Quick Selector + Search */}
-        <div className="flex items-center gap-2">
-          <div className="relative flex-1">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="relative flex-1 min-w-0">
             <SearchGlyph className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#6B6B6B]" />
             <input
               type="search"
@@ -508,7 +509,13 @@ export function SpotDiscoveryPanel({
         </div>
 
         {/* Prominent Gen Z Toggle + Category Filter Pills with Real Counts */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+        <HorizontalPillScroller
+          role="group"
+          ariaLabel="Filter kategori spot"
+          fadeColor="#FFFFFF"
+          activeKey={`${genzOnly}-${catFilter}`}
+          trackClassName="gap-1.5"
+        >
           <button
             type="button"
             aria-pressed={genzOnly}
@@ -545,13 +552,20 @@ export function SpotDiscoveryPanel({
               </button>
             );
           })}
-        </div>
+        </HorizontalPillScroller>
 
         {/* Area Cluster Filter Pills */}
         {availableClusters.length > 1 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+          <HorizontalPillScroller
+            role="group"
+            ariaLabel="Filter kawasan spot"
+            fadeColor="#FFFFFF"
+            activeKey={`${slug}-${activeCluster}`}
+            trackClassName="gap-1.5"
+          >
             <button
               type="button"
+              aria-pressed={activeCluster === "all"}
               onClick={() => setClusterFilter("all")}
               className={`min-h-[28px] shrink-0 rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 activeCluster === "all"
@@ -567,6 +581,7 @@ export function SpotDiscoveryPanel({
                 <button
                   key={cluster}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => setClusterFilter(cluster)}
                   className={`min-h-[28px] shrink-0 rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                     active
@@ -578,7 +593,7 @@ export function SpotDiscoveryPanel({
                 </button>
               );
             })}
-          </div>
+          </HorizontalPillScroller>
         )}
       </div>
 
@@ -587,7 +602,7 @@ export function SpotDiscoveryPanel({
         className={
           variant === "sheet"
             ? "flex-1 overflow-y-auto p-4 pb-10 space-y-3 bg-[#F8F7F4]"
-            : "max-h-[760px] overflow-y-auto p-4 space-y-3 bg-[#F8F7F4]/60"
+            : "max-h-[760px] overflow-y-auto p-4 space-y-3 bg-[#F8F7F4]/60 rounded-b-2xl"
         }
       >
         {isLoading ? (
@@ -738,7 +753,7 @@ export function SpotDiscoveryPanel({
         role="dialog"
         aria-modal="true"
         aria-label={`Rekomendasi Spot di ${destination.name}`}
-        className="fixed inset-0 z-[95] flex flex-col bg-[#FFFFFF] h-[100dvh] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+        className="fixed inset-0 z-[95] flex flex-col min-w-0 max-w-full bg-[#FFFFFF] h-[100dvh] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
       >
         {content}
       </div>
@@ -748,7 +763,7 @@ export function SpotDiscoveryPanel({
   return (
     <aside
       aria-label={`Rekomendasi spot di ${destination.name}`}
-      className="rounded-2xl bg-[#FFFFFF] border border-[#E6E2DA] overflow-hidden lg:sticky lg:top-20"
+      className="w-full min-w-0 max-w-full rounded-2xl bg-[#FFFFFF] border border-[#E6E2DA] lg:sticky lg:top-20"
     >
       {content}
     </aside>
